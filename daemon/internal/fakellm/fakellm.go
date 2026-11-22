@@ -106,7 +106,7 @@ type Server struct {
 	rerankScore  func(query, doc string) float64 // nil means RerankScore
 	rerankCalls  []RerankCall
 
-	imageStatus int    // when set, /v1/images/generations answers with this status
+	imageStatus int    // when set, the images endpoints answer with this status
 	imageBody   string // and this body
 	imageFormat string // "jpeg" answers JPEG whatever was asked; "" PNG
 	imageCalls  []ImageCall
@@ -122,6 +122,7 @@ func New(t testing.TB, turns ...Turn) *Server {
 	s.mux.HandleFunc("/v1/embeddings", s.handleEmbeddings)
 	s.mux.HandleFunc("/v1/rerank", s.handleRerank)
 	s.mux.HandleFunc("/v1/images/generations", s.handleImages)
+	s.mux.HandleFunc("/v1/images/edits", s.handleImages)
 	srv := httptest.NewServer(s.mux)
 	t.Cleanup(srv.Close)
 	s.URL = srv.URL + "/v1"
@@ -632,14 +633,15 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"model": req.Model, "results": results})
 }
 
-// ImageCall is one /v1/images/generations request as the fake received it:
-// its JSON body and its headers.
+// ImageCall is one images request as the fake received it: its path
+// (/v1/images/generations or /v1/images/edits), JSON body and headers.
 type ImageCall struct {
+	Path   string
 	Body   map[string]any
 	Header http.Header
 }
 
-// SetImageError makes /v1/images/generations answer status with body
+// SetImageError makes the images endpoints answer status with body
 // (status 0 restores the pictures).
 func (s *Server) SetImageError(status int, body string) {
 	s.mu.Lock()
@@ -664,7 +666,7 @@ func (s *Server) ImageCalls() []ImageCall {
 	return out
 }
 
-// handleImages answers in the shape of OpenAI's images API: n pictures
+// handleImages answers both images endpoints in the shape of OpenAI's images API: n pictures
 // (default 1) of the requested size ("auto" or none: 64x64), each one solid
 // colour, as b64_json, with seed (the request's plus the picture's index,
 // else 7 plus it) and revised_prompt (the prompt as sent).
@@ -676,7 +678,7 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	status, body, format := s.imageStatus, s.imageBody, s.imageFormat
-	s.imageCalls = append(s.imageCalls, ImageCall{Body: req, Header: r.Header.Clone()})
+	s.imageCalls = append(s.imageCalls, ImageCall{Path: r.URL.Path, Body: req, Header: r.Header.Clone()})
 	s.mu.Unlock()
 	if status != 0 {
 		w.Header().Set("Content-Type", "application/json")

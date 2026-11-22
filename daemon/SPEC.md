@@ -376,8 +376,9 @@ counts in parentheses are play's history under the old names.
   takes images gets a copy of each (at most 1024 pixels a side, JPEG)
   attached to the result. A failure is the server's own message, verbatim:
   maitred's, when the image server is not loaded, names the llm-mode to ask
-  the admin for. Generation only: `/images/edits` is multipart, which maitred
-  does not route.
+  the admin for. With `images` (the user's attachments by their stored path,
+  or this session's pictures by name) it changes those pictures instead,
+  through `/images/edits` in its JSON form, which maitred routes by model.
 
 ## 9. Subagents (opencode v1.19.5 model)
 
@@ -481,8 +482,9 @@ matches) and starts the same cooldown.
   history backfill. Control messages (`/stop`, `/new`, `/sendnow`,
   `/sendall`, `/status`, `/approve`, `/deny`, `/image`) bypass the queue.
   `/image [WIDTHxHEIGHT] <prompt>` sends the prompt as typed to `[images]`
-  and the picture back as an attachment; no model reads it and nothing enters
-  the chat's session (`phases/14-images.md`). A message's own
+  and the picture back as an attachment, changing the pictures sent with it
+  if any; no model reads it and nothing enters the chat's session
+  (`phases/14-images.md`). A message's own
   Signal timestamp stamps its user turn's API copy; a queued message keeps that
   timestamp in the queue. Reference: `gateway/platforms/signal.py`, the
   control-command path in `gateway/run.py`.

@@ -6,7 +6,10 @@ package tools_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -212,5 +215,139 @@ func TestGenerateImageSaysWhenTheServerCannotBeReached(t *testing.T) {
 	res := f.call(t, "generate_image", map[string]any{"prompt": "a fox"})
 	if !strings.HasPrefix(str(res, "error"), "the image server could not be reached: ") {
 		t.Fatalf("an unreachable server = %v", res)
+	}
+}
+
+// pngFile writes a w x h PNG to path and returns its bytes.
+func pngFile(t *testing.T, path string, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.RGBA{G: 180, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// sentPictures are the pictures an edit request carried, decoded from their
+// data URLs, with each one's type.
+func sentPictures(t *testing.T, c fakellm.ImageCall) ([][]byte, []string) {
+	t.Helper()
+	list, _ := c.Body["images"].([]any)
+	var out [][]byte
+	var mimes []string
+	for _, e := range list {
+		u, _ := e.(map[string]any)["image_url"].(string)
+		head, b64, ok := strings.Cut(u, ";base64,")
+		data, err := base64.StdEncoding.DecodeString(b64)
+		if !ok || err != nil || !strings.HasPrefix(head, "data:") {
+			t.Fatalf("an edit's picture is %.60q", u)
+		}
+		out = append(out, data)
+		mimes = append(mimes, strings.TrimPrefix(head, "data:"))
+	}
+	return out, mimes
+}
+
+func TestGenerateImageChangesAPicture(t *testing.T) {
+	fake := fakellm.New(t)
+	f, dir := imageFixture(t, fake)
+	in := pngFile(t, filepath.Join(f.cwd, "in.png"), 2000, 1000)
+
+	res := f.call(t, "generate_image", map[string]any{"prompt": "make it blue", "images": []string{"in.png"}})
+	if res["success"] != true {
+		t.Fatalf("result = %v", res)
+	}
+	calls := fake.ImageCalls()
+	if len(calls) != 1 || calls[0].Path != "/v1/images/edits" {
+		t.Fatalf("image requests = %+v", calls)
+	}
+	b := calls[0].Body
+	// 2000x1000 at about 1024x1024's area, each side a multiple of 32.
+	if b["prompt"] != "make it blue" || b["size"] != "1440x736" || b["model"] != "pics" || b["n"] != float64(1) {
+		t.Fatalf("the edit request = %v", b)
+	}
+	pics, mimes := sentPictures(t, calls[0])
+	if len(pics) != 1 || mimes[0] != "image/png" || !bytes.Equal(pics[0], in) {
+		t.Fatalf("the edit carried %d pictures (%v), want the file as it is", len(pics), mimes)
+	}
+	images := res["images"].([]any)
+	made := images[0].(map[string]any)["path"].(string)
+	if !strings.HasPrefix(made, filepath.Join(dir, "sess1")+string(filepath.Separator)) {
+		t.Fatalf("the changed picture is at %s", made)
+	}
+
+	// A picture this session made, by its name; a size given is the size sent.
+	res = f.call(t, "generate_image", map[string]any{"prompt": "now red", "images": []string{filepath.Base(made)}, "size": "512x512"})
+	if res["success"] != true {
+		t.Fatalf("by name = %v", res)
+	}
+	calls = fake.ImageCalls()
+	onDisk, _ := os.ReadFile(made)
+	if pics, _ := sentPictures(t, calls[1]); len(pics) != 1 || !bytes.Equal(pics[0], onDisk) || calls[1].Body["size"] != "512x512" {
+		t.Fatalf("an edit of a picture by name sent %d pictures, size %v", len(pics), calls[1].Body["size"])
+	}
+}
+
+func TestGenerateImageScalesALargePictureDown(t *testing.T) {
+	fake := fakellm.New(t)
+	f, _ := imageFixture(t, fake)
+	pngFile(t, filepath.Join(f.cwd, "big.png"), 4096, 2048)
+	if res := f.call(t, "generate_image", map[string]any{"prompt": "x", "images": []string{"big.png"}}); res["success"] != true {
+		t.Fatalf("result = %v", res)
+	}
+	call := fake.ImageCalls()[0]
+	pics, mimes := sentPictures(t, call)
+	cfg, err := png.DecodeConfig(bytes.NewReader(pics[0]))
+	if err != nil || mimes[0] != "image/png" || cfg.Width != 2048 || cfg.Height != 1024 || call.Body["size"] != "1440x736" {
+		t.Fatalf("sent %v %+v (%v), size %v; want a 2048x1024 PNG", mimes, cfg, err, call.Body["size"])
+	}
+}
+
+func TestGenerateImageRefusesPicturesItMayNotChange(t *testing.T) {
+	fake := fakellm.New(t)
+	f, dir := imageFixture(t, fake)
+	f.env.Policy.Confine = f.cwd
+	pngFile(t, filepath.Join(f.home, "outside.png"), 64, 64)
+	if err := os.WriteFile(filepath.Join(f.cwd, "notes.txt"), []byte("not a picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		images []string
+		want   string
+	}{
+		{[]string{filepath.Join(f.home, "outside.png")}, "outside"},
+		{[]string{"notes.txt"}, "not a picture"},
+		{[]string{"missing.png"}, "no such file"},
+		{[]string{""}, "empty"},
+		{make([]string, 11), "at most 10"},
+	} {
+		res := f.call(t, "generate_image", map[string]any{"prompt": "x", "images": c.images})
+		if e, _ := res["error"].(string); !strings.Contains(e, c.want) {
+			t.Errorf("images %q = %v; want an error with %q", c.images, res, c.want)
+		}
+	}
+	if n := len(fake.ImageCalls()); n != 0 {
+		t.Fatalf("%d image requests for refused pictures", n)
+	}
+
+	// The instance's own pictures stay changeable from a confined session.
+	if res := f.call(t, "generate_image", map[string]any{"prompt": "a fox"}); res["success"] != true {
+		t.Fatalf("a new picture = %v", res)
+	}
+	made, _ := filepath.Glob(filepath.Join(dir, "sess1", "*.png"))
+	if len(made) != 1 {
+		t.Fatalf("made %v", made)
+	}
+	if res := f.call(t, "generate_image", map[string]any{"prompt": "bluer", "images": []string{made[0]}}); res["success"] != true {
+		t.Fatalf("changing the instance's picture from a confined session = %v", res)
 	}
 }

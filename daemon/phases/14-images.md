@@ -4,8 +4,10 @@ Goal (owner, 2026-11-21): the agent can make a picture when asked, in the
 terminal and in a chat, on the image server maitred now routes (Radiance
 serving Qwen-Image 2.1 Turbo as `radiance/qwen-image-2.1-turbo`). In a chat
 the picture arrives in the chat as an attachment; elsewhere it is a file.
-Generation only: `/v1/images/edits` is multipart, which maitred does not
-route, so there is no editing.
+Edits (owner, 2026-11-22): the same tool changes pictures, the user's or
+its own, through `/v1/images/edits` in its JSON form (pictures as data URLs),
+which maitred routes by model as it does generations; the multipart form it
+does not route is never used.
 
 The core is a narrow waist: this is a service-gated tool. An instance without
 `[images] model` has no `generate_image`, and nothing else changes.
@@ -35,8 +37,24 @@ provider = "custom"   # optional: a [custom_providers] name; default [model] pro
 
 ## The tool
 
-`generate_image {prompt, size?, n?, seed?}`, soa's own shape (no Claude Code
-counterpart), named like `relay`, `cronjob` and `session_search`.
+`generate_image {prompt, images?, size?, n?, seed?}`, soa's own shape (no
+Claude Code counterpart), named like `relay`, `cronjob` and `session_search`.
+
+- `images`, 1 to 10 entries, makes it an edit of those pictures. An entry is
+  a plain name of a picture this session made (looked up in its
+  `cache/images/<session id>/` first), or a path resolved against the cwd:
+  one of the instance's pictures (under `cache/images`, readable even from a
+  confined chat) or a file the session may `Read` (a chat reads its
+  attachments in `cache/signal`). A missing file, a directory, one over 50 MB
+  or one that is not a picture is refused before any request.
+- An edit posts `{"model", "prompt", "images": [{"image_url": "data:..."}],
+  "size", "n", "output_format": "png"}` to `<base_url>/images/edits`. PNG,
+  JPEG and WebP go as they are; another type becomes PNG; a picture over
+  2048 pixels on its long side is scaled down (PNG staying PNG, the rest
+  becoming JPEG). With no `size`, an edit's is the last picture's shape at
+  about 1024x1024's area, each side a multiple of 32 within 256..2048 (the
+  server's `auto` would take the model's native 2048x2048 area, five times
+  slower).
 
 - `prompt` is required (empty after trimming is an error). `size` is
   `WIDTHxHEIGHT` in pixels, 256 to 2048 a side, default `1024x1024`
@@ -114,6 +132,10 @@ image server is the only judge of what was typed.
   is the prompt, sent exactly as typed, `n` 1. `tools.ImageGen.Generate`
   (shared with the tool) checks the size, asks once and saves the PNG under
   `cache/images/<the chat's session>/` (`cache/images/` when it has none).
+- Pictures sent with the command (a caption `/image ...` on them) are the
+  ones to change: each is saved to `cache/signal` like any attachment and
+  sent as an edit, in the tool's way. An attachment that is not a picture is
+  refused with no request.
 - The picture is sent through `chatState.sendFile` with no text. A failure is
   one message, `No picture: ` and the server's own words (or why the size was
   refused); `/image` with no prompt answers how to use it; with `[images]`
@@ -145,3 +167,12 @@ image server is the only judge of what was typed.
   and is saved; the server's refusal comes back as `No picture: ` and its
   words; no prompt (or a size alone) answers the usage, an out-of-range size
   is refused before any request, and `[images]` unset says so.
+- Edits. `internal/tools`: a file by path goes to `/images/edits` as it is,
+  the size the last picture's shape at about 1024x1024's area, or the size
+  given; a picture the session made, by its name; one over 2048 a side
+  scaled down; a path the session may not read, a file that is not a
+  picture, a missing one, an empty entry and more than 10 refused with no
+  request, while the instance's own pictures stay changeable from a confined
+  session. `internal/server`: `/image` with a picture attached changes it
+  (one edit, no model request); with an attachment that is not a picture it
+  says so; fiona changes a picture the user sent by its attachment path.

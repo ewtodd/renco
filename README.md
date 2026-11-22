@@ -88,11 +88,12 @@ disk since. `WebFetch` returns the page itself, with the prompt beside it;
 no model condenses it. soa's own tools keep their own shape: `memory`,
 `session_search`, `cronjob`, `reminder`, `relay`, `execute_code` and the MCP
 trio (`tool_search`, `tool_describe`, `tool_call`). With `[images] model`
-set, `generate_image` makes pictures through the provider's images API
-(`/v1/images/generations`): in a chat they arrive as attachments, elsewhere
-as PNG files under the home's `cache/images/`. In a Signal chat,
-`/image [WIDTHxHEIGHT] <prompt>` sends the prompt to the same endpoint as
-typed, with no model in between. Sessions from before the
+set, `generate_image` makes and changes pictures through the provider's
+images API (`/v1/images/generations` and `/v1/images/edits`): in a chat they
+arrive as attachments, elsewhere as PNG files under the home's
+`cache/images/`. In a Signal chat, `/image [WIDTHxHEIGHT] <prompt>` sends the
+prompt to the same API as typed, with no model in between; pictures sent with
+it are the ones it changes. Sessions from before the
 change keep their tool rows under the old names (`terminal`, `read_file`, …)
 in the terminal UI and in reports, and a model that calls an old name is told
 which tool replaced it.

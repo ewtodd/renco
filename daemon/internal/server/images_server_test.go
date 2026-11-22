@@ -364,3 +364,98 @@ func TestImageCommandWithoutAPromptOrImages(t *testing.T) {
 	r2.reply(sigGroup, "Pictures are not set up here: [images] names no model.")
 	r2.quiet(0)
 }
+
+// sayWith is the owner writing text in the group with attachments, each
+// {id, type, name} served by the fake signal-cli as data.
+func sayWith(r *chatRig, text string, atts ...[4]any) {
+	r.ts++
+	env := signalfake.OwnerInGroup(sigAccount, sigGroup, text, r.ts)
+	m := env["envelope"].(map[string]any)["syncMessage"].(map[string]any)["sentMessage"].(map[string]any)
+	var list []any
+	for _, a := range atts {
+		data := a[3].([]byte)
+		r.sig.SetAttachment(a[0].(string), data, false)
+		list = append(list, map[string]any{"id": a[0], "contentType": a[1], "filename": a[2], "size": len(data)})
+	}
+	m["attachments"] = list
+	r.sig.Push(env)
+}
+
+// editPictures are the pictures an edit request carried, decoded.
+func editPictures(t *testing.T, c fakellm.ImageCall) [][]byte {
+	t.Helper()
+	list, _ := c.Body["images"].([]any)
+	var out [][]byte
+	for _, e := range list {
+		u, _ := e.(map[string]any)["image_url"].(string)
+		_, b64, _ := strings.Cut(u, ";base64,")
+		data, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, data)
+	}
+	return out
+}
+
+// /image sent with a picture changes that picture: one edit request with the
+// picture as sent and the prompt as typed, the size the picture's shape, no
+// model request.
+func TestImageCommandChangesThePictureSentWithIt(t *testing.T) {
+	fake := fakellm.New(t)
+	r := newChatRig(t, fake, imagesConfig)
+	cat := pngOf(t, 300, 200)
+	sayWith(r, "/image make it a watercolor", [4]any{"p1", "image/png", "cat.png", cat})
+	data := picturesSent(t, r)
+	calls := fake.ImageCalls()
+	if len(calls) != 1 || calls[0].Path != "/v1/images/edits" {
+		t.Fatalf("image requests = %+v", calls)
+	}
+	if b := calls[0].Body; b["prompt"] != "make it a watercolor" || b["size"] != "1248x832" || b["n"] != float64(1) {
+		t.Fatalf("the edit request = %v", b)
+	}
+	if pics := editPictures(t, calls[0]); len(pics) != 1 || !bytes.Equal(pics[0], cat) {
+		t.Fatalf("the edit carried %d pictures, want the one sent", len(pics))
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err != nil || cfg.Width != 1248 || cfg.Height != 832 {
+		t.Fatalf("the picture = %+v, %v", cfg, err)
+	}
+	r.quiet(0)
+}
+
+func TestImageCommandRefusesAnAttachmentThatIsNoPicture(t *testing.T) {
+	fake := fakellm.New(t)
+	r := newChatRig(t, fake, imagesConfig)
+	sayWith(r, "/image make it blue", [4]any{"d1", "text/plain", "notes.txt", []byte("buy milk\n")})
+	r.reply(sigGroup, "No picture: notes.txt is not a picture to change.")
+	if n := len(fake.ImageCalls()); n != 0 {
+		t.Fatalf("%d image requests", n)
+	}
+	r.quiet(0)
+}
+
+// fiona changes a picture the user sent by the path in its attachment note.
+func TestFionaChangesAPictureTheUserSent(t *testing.T) {
+	var r *chatRig
+	fake := fakellm.New(t,
+		fakellm.Turn{When: asFiona, ToolCalls: []fakellm.ToolCall{{ID: "g1", Name: "generate_image", ArgumentsFunc: func() string {
+			b, _ := json.Marshal(map[string]any{"prompt": "make the cat blue", "images": []string{sent(t, r.h.home, "_cat.png")}})
+			return string(b)
+		}}}},
+		fakellm.Turn{When: asFiona, Content: "Here it is, in blue."},
+	)
+	r = newChatRig(t, fake, imagesConfig)
+	cat := pngOf(t, 64, 64)
+	sayWith(r, "make my cat blue", [4]any{"p1", "image/png", "cat.png", cat})
+	r.reply(sigGroup, "Here it is, in blue.")
+	if res := toolText(t, fake, "g1"); res["success"] != true || res["sent_to_chat"] != true {
+		t.Fatalf("generate_image = %v", res)
+	}
+	calls := fake.ImageCalls()
+	if len(calls) != 1 || calls[0].Path != "/v1/images/edits" {
+		t.Fatalf("image requests = %+v", calls)
+	}
+	if pics := editPictures(t, calls[0]); len(pics) != 1 || !bytes.Equal(pics[0], cat) {
+		t.Fatalf("the edit carried %d pictures, want the cat as sent", len(pics))
+	}
+}

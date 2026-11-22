@@ -39,8 +39,9 @@ const (
 	quoteMax     = 500
 	queuedAck    = "Got it. This will be handled after the current task is done."
 	commandsHelp = "/new, /stop, /status, /model, /sendnow, /sendall, /approve, /deny, /image"
-	imageUsage   = "Use /image [WIDTHxHEIGHT] and what to draw, such as /image 1536x1024 a lighthouse at dusk. " +
-		"It goes to the image model as you typed it; no chat model reads it."
+	imageUsage   = "Use /image [WIDTHxHEIGHT] and what to draw, such as /image 1536x1024 a lighthouse at dusk; " +
+		"send pictures with it to change them, saying what to change. It goes to the image model as you typed it; " +
+		"no chat model reads it."
 	noImages      = "Pictures are not set up here: [images] names no model."
 	noApproval    = "No approval is pending."
 	nothingToStop = "There is nothing running to stop."
@@ -721,6 +722,11 @@ func (h *chatHub) handle(data []byte) {
 		if name == "sendnow" {
 			args = fromSender(in, args)
 		}
+		if name == "image" {
+			atts := in.Attachments
+			cs.cmds.push(func() { h.image(cs, args, ts, atts) })
+			return
+		}
 		cs.cmds.push(func() { h.command(cs, name, args, ts) })
 		return
 	}
@@ -1136,19 +1142,19 @@ func (h *chatHub) command(cs *chatState, name, args string, ts int64) {
 			idTok, reason = first, strings.TrimSpace(rest)
 		}
 		cs.say(h.resolveApproval(cs, idTok, false, false, reason))
-	case "image":
-		h.image(cs, args)
 	default:
 		cs.say("/" + name + " is not a command here. Available: " + commandsHelp + ".")
 	}
 }
 
 // image is /image [WIDTHxHEIGHT] prompt: the prompt goes to the images
-// endpoint exactly as typed and the picture comes back as an attachment. No
-// model reads it and nothing enters the chat's session, so what comes back,
-// or the refusal, is the image server's alone. It runs on the chat's pics
-// queue: a picture takes seconds, and /stop must not wait for one.
-func (h *chatHub) image(cs *chatState, args string) {
+// endpoint exactly as typed and the picture comes back as an attachment;
+// pictures sent with the command (atts, from the message stamped ts) are the
+// ones to change. No model reads it and nothing enters the chat's session,
+// so what comes back, or the refusal, is the image server's alone. It runs
+// on the chat's pics queue: a picture takes seconds, and /stop must not wait
+// for one.
+func (h *chatHub) image(cs *chatState, args string, ts int64, atts []signal.Attachment) {
 	g := h.srv.img
 	if g == nil {
 		cs.say(noImages)
@@ -1167,8 +1173,28 @@ func (h *chatHub) image(cs *chatState, args string) {
 		return
 	}
 	cs.pics.push(func() {
+		var inputs [][]byte
+		for _, a := range atts {
+			path, name, err := h.saveAttachment(ts, a)
+			if a.Filename != "" {
+				name = a.Filename
+			}
+			var data []byte
+			if err == nil {
+				data, err = os.ReadFile(path)
+			}
+			if err != nil {
+				cs.say("No picture: the attachment " + name + " could not be fetched: " + err.Error())
+				return
+			}
+			if mime := tools.SniffImage(data); mime == "" || mime == "image/svg+xml" {
+				cs.say("No picture: " + name + " is not a picture to change.")
+				return
+			}
+			inputs = append(inputs, data)
+		}
 		_, sess := h.current(cs)
-		pics, err := g.Generate(h.srv.base, sess, prompt, size, 1, nil)
+		pics, err := g.Generate(h.srv.base, sess, tools.ImageRequest{Prompt: prompt, Size: size, N: 1, Inputs: inputs})
 		if err != nil {
 			cs.say("No picture: " + err.Error())
 			return
