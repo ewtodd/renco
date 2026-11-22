@@ -85,6 +85,9 @@ func (s *Server) newChatHub() *chatHub {
 	if v, ok := config.SignalSetting(s.cfg.Platforms.Signal.RequireMention); ok {
 		cfg.RequireMention = v
 	}
+	if v, ok := config.SignalSetting(s.cfg.Platforms.Signal.ReadUnmentioned); ok {
+		cfg.ReadUnmentioned = v
+	}
 	if p := s.cfg.Gateway.GroupSessionsPerUser; p != nil {
 		cfg.PerUser = *p
 	}
@@ -717,6 +720,10 @@ func (h *chatHub) handle(data []byte) {
 		return
 	}
 	cs := h.state(in.Chat)
+	if in.Unmentioned {
+		cs.work.push(func() { h.read(cs, in) })
+		return
+	}
 	if name, args, ok := parseCommand(in.Text); ok {
 		ts := in.Timestamp
 		if name == "sendnow" {
@@ -768,6 +775,43 @@ func (h *chatHub) message(cs *chatState, in signal.Inbound) {
 		sentAt = time.UnixMilli(in.Timestamp).In(prompt.LocalZone())
 	}
 	h.deliver(cs, text, images, false, sentAt)
+}
+
+// read keeps a group message that did not mention the account
+// (Inbound.Unmentioned) in the chat's session, as the message it would have
+// been, with no turn and nothing said to the chat: it answers no approval and
+// runs no command. The first one of a chat makes its session. A failure is
+// only logged, since nobody asked for anything.
+func (h *chatHub) read(cs *chatState, in signal.Inbound) {
+	text, images := h.userText(in)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	var sentAt time.Time
+	if in.Timestamp > 0 {
+		sentAt = time.UnixMilli(in.Timestamp).In(prompt.LocalZone())
+	}
+	s := h.srv
+	cs.sessMu.Lock()
+	defer cs.sessMu.Unlock()
+	for range 3 {
+		l, err := s.chatLive(s.base, cs)
+		if err == nil {
+			err = l.readAt(text, sentAt, images)
+			if errors.Is(err, errUnloaded) {
+				continue // a finishing turn closed it first
+			}
+			if err == nil {
+				s.maybeUnload(l)
+				return
+			}
+		}
+		if s.base.Err() == nil {
+			log.Printf("signal: reading a message in %s: %v", cs.stamp, err)
+		}
+		return
+	}
+	log.Printf("signal: reading a message in %s: the session kept unloading", cs.stamp)
 }
 
 // chatSessionModel is the model the chat follows: the instance's chat model,

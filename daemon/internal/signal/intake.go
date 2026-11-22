@@ -38,6 +38,10 @@ type Inbound struct {
 	Timestamp                                        int64
 	Attachments                                      []Attachment
 	Quote                                            *Quote
+	// Unmentioned is a group message that does not mention the account, kept
+	// because the chat reads such messages (Config.ReadUnmentioned): it is
+	// read, never answered, and never a command.
+	Unmentioned bool
 }
 
 // SharedGroupChat says whether the chat stamp chat is a group's one session,
@@ -253,14 +257,16 @@ func (in *Intake) Accept(raw []byte) (Inbound, bool) {
 
 	text := renderMentions(data.Message, data.Mentions)
 	own := in.own()
+	unmentioned := false
 	if group != "" && in.cfg.RequireMention {
 		mentioned := account != "" && strings.Contains(text, "@"+account)
 		for _, m := range data.Mentions {
 			mentioned = mentioned || (account != "" && m.Number == account) || (own != "" && m.UUID == own)
 		}
-		if !mentioned {
+		if !mentioned && !in.cfg.ReadUnmentioned {
 			return Inbound{}, false
 		}
+		unmentioned = !mentioned
 	}
 	if group != "" {
 		var tags []string
@@ -293,7 +299,7 @@ func (in *Intake) Accept(raw []byte) (Inbound, bool) {
 		ts = data.Timestamp
 	}
 	out := Inbound{Sender: sender, SenderUUID: env.SourceUUID, SenderName: env.SourceName, Group: group, GroupName: groupName,
-		Text: text, Timestamp: ts, Attachments: atts, Quote: quote}
+		Text: text, Timestamp: ts, Attachments: atts, Quote: quote, Unmentioned: unmentioned}
 	if group != "" {
 		out.To = "group:" + group
 		out.Chat = "signal:group:" + group

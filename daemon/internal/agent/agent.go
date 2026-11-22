@@ -490,6 +490,34 @@ func (s *Session) SendAt(ctx context.Context, text string, sentAt time.Time, onE
 	return s.SendMediaAt(ctx, text, nil, sentAt, onEvent)
 }
 
+// ReadAt stores text as a user row without running a turn: a message the
+// agent reads and does not answer (an unmentioned group message). Its send
+// time is stamped as SendMediaAt stamps a turn's, with no recall or notes, and
+// the next request joins the row to the user message after it
+// (buildStepMessages). It fails while a turn or a compaction runs.
+func (s *Session) ReadAt(ctx context.Context, text string, images []store.Image, sentAt time.Time) (store.Message, error) {
+	if sentAt.IsZero() {
+		sentAt = time.Now()
+	}
+	s.mu.Lock()
+	busy := s.turn != nil || s.comp.compacting
+	s.mu.Unlock()
+	if busy {
+		return store.Message{}, errors.New("agent: a turn or a compaction is running")
+	}
+	apiText := text
+	if s.runner.MessageTimestamps && s.promptHasSentTimeRule() {
+		apiText = prompt.FormatSentAt(sentAt) + " " + text
+	}
+	m := store.Message{Role: "user", Content: text, APIContent: apiText, Images: images, TS: time.Now()}
+	seqs, err := s.runner.Store.AppendMessages(context.WithoutCancel(ctx), s.id, m)
+	if err != nil {
+		return store.Message{}, err
+	}
+	m.Seq = seqs[0]
+	return m, nil
+}
+
 // SendMediaAt is Send with the images the turn's user message attaches. Each
 // becomes an image part after the text on the wire and is stored with the
 // user row. A transcript carrying images the active model cannot take fails
@@ -992,9 +1020,13 @@ func (v *viper) loader(ctx context.Context) func(string) ([]byte, error) {
 // buildStepMessages is the wire form of one request: the system prompt, the
 // summary of the latest compaction (joined to the first kept user row, which
 // keeps roles alternating), the rows after it in order, and (for the first
-// request of a turn) the new user message. No other synthetic messages. Rows
-// whose images the model cannot take fail the build: sending image parts to a
-// text-only model is an error, and the transcript cannot quietly lose them.
+// request of a turn) the new user message. No other synthetic messages.
+// Consecutive user messages (rows read without a turn, Session.ReadAt, then
+// the turn's own) go out as one, a paragraph apart, so roles still alternate;
+// a turn's user row is always followed by its reply, so nothing else is
+// joined. Rows whose images the model cannot take fail the build: sending
+// image parts to a text-only model is an error, and the transcript cannot
+// quietly lose them.
 func buildStepMessages(prompt string, stored []store.Message, comp *store.Compaction,
 	userText string, userImages []store.Image, vision bool, load func(string) ([]byte, error)) ([]provider.Message, error) {
 	msgs := make([]provider.Message, 0, len(stored)+3)
@@ -1031,7 +1063,43 @@ func buildStepMessages(prompt string, stored []store.Message, comp *store.Compac
 		}
 		msgs = append(msgs, w)
 	}
-	return msgs, nil
+	out := msgs[:1]
+	for _, m := range msgs[1:] {
+		if last := &out[len(out)-1]; m.Role == "user" && last.Role == "user" {
+			joinUser(last, m)
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// joinUser adds the user message m to the user message last, as its next
+// paragraph: text after its text, and image parts after its parts.
+func joinUser(last *provider.Message, m provider.Message) {
+	if len(last.Parts) == 0 && len(m.Parts) == 0 {
+		last.Content += "\n\n" + m.Content
+		return
+	}
+	parts := asParts(*last)
+	next := asParts(m)
+	if len(next) > 0 && next[0].Type == "text" {
+		next[0].Text = "\n\n" + next[0].Text
+	} else {
+		next = append([]provider.ContentPart{{Type: "text", Text: "\n\n"}}, next...)
+	}
+	last.Content, last.Parts = "", append(parts, next...)
+}
+
+// asParts is a copy of m's content as parts: its parts, or its text as one.
+func asParts(m provider.Message) []provider.ContentPart {
+	if len(m.Parts) > 0 {
+		return append([]provider.ContentPart(nil), m.Parts...)
+	}
+	if m.Content == "" {
+		return nil
+	}
+	return []provider.ContentPart{{Type: "text", Text: m.Content}}
 }
 
 // prependBlock joins a compaction summary ahead of a message's text, inside

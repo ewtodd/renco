@@ -117,6 +117,11 @@ has it open, that terminal closes and prints how to take the session back.
 reports and approvals reach you in Signal. Quitting the terminal UI during a
 turn asks whether to stop the turn or leave it running.
 
+In a group, `[platforms.signal] require_mention = true` has fiona answer only
+when she is tagged. Add `read_unmentioned = true` and she still reads every
+other message from an allowed member into the chat's conversation, without
+answering it, so a tagged question can build on what was said before.
+
 fiona runs on `gateway.model` (here maitred's `fiona` route: whatever eklow
 serves) and falls back to `model.default` when it is down. Each message tells
 her which model answered the last one. In a chat: `/new`, `/stop`, `/status`,

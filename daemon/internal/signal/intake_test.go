@@ -40,11 +40,11 @@ func TestConfigFromEnv(t *testing.T) {
 	env := map[string]string{
 		"SIGNAL_HTTP_URL": "http://127.0.0.1:8080/", "SIGNAL_ACCOUNT": account,
 		"SIGNAL_ALLOWED_USERS": account + ", " + member, "SIGNAL_GROUP_ALLOWED_USERS": "gA,gB",
-		"SIGNAL_DM_MODE": "ignore", "SIGNAL_REQUIRE_MENTION": "yes",
+		"SIGNAL_DM_MODE": "ignore", "SIGNAL_REQUIRE_MENTION": "yes", "SIGNAL_READ_UNMENTIONED": "on",
 	}
 	c := signal.ConfigFromEnv(func(k string) string { return env[k] })
 	if c.URL != "http://127.0.0.1:8080" || c.Account != account || strings.Join(c.Senders, ",") != account+","+member ||
-		strings.Join(c.Groups, ",") != "gA,gB" || c.DMMode != "ignore" || !c.RequireMention || !c.PerUser {
+		strings.Join(c.Groups, ",") != "gA,gB" || c.DMMode != "ignore" || !c.RequireMention || !c.ReadUnmentioned || !c.PerUser {
 		t.Fatalf("ConfigFromEnv = %+v", c)
 	}
 	env["SIGNAL_DM_MODE"] = "bogus"
@@ -210,6 +210,34 @@ func TestRequireMention(t *testing.T) {
 	}
 	if _, ok := accept(t, in, signalfake.DM(member, "no mention needed", 4)); !ok {
 		t.Fatal("DMs need no mention")
+	}
+}
+
+// With ReadUnmentioned, a group message that does not mention the account is
+// kept, marked Unmentioned, instead of dropped; the allow lists still decide
+// whose, and a mentioned message or a DM is not marked.
+func TestReadUnmentioned(t *testing.T) {
+	c := cfg()
+	c.RequireMention, c.ReadUnmentioned = true, true
+	in := signal.NewIntake(c)
+	m, ok := accept(t, in, signalfake.GroupMessage(member, group, "/new chatter", 1))
+	if !ok || !m.Unmentioned || m.Text != "/new chatter" || m.Chat != "signal:group:"+group+":"+member {
+		t.Fatalf("an unmentioned message: %+v, %v", m, ok)
+	}
+	if m, ok := accept(t, in, signalfake.GroupMessage(member, group, "hey @"+account, 2)); !ok || m.Unmentioned {
+		t.Fatalf("a mentioned message: %+v, %v", m, ok)
+	}
+	if m, ok := accept(t, in, signalfake.DM(member, "hi", 3)); !ok || m.Unmentioned {
+		t.Fatalf("a DM: %+v, %v", m, ok)
+	}
+	if _, ok := accept(t, in, signalfake.GroupMessage("+15559999999", group, "a stranger", 4)); ok {
+		t.Fatal("a stranger's unmentioned message is still dropped")
+	}
+
+	c.RequireMention = false
+	in = signal.NewIntake(c)
+	if m, ok := accept(t, in, signalfake.GroupMessage(member, group, "chatter", 5)); !ok || m.Unmentioned {
+		t.Fatalf("without require_mention every message is answered: %+v, %v", m, ok)
 	}
 }
 

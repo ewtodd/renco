@@ -170,6 +170,7 @@ type Config struct {
 	Platforms struct {
 		Signal struct {
 			RequireMention  any `toml:"require_mention"`
+			ReadUnmentioned any `toml:"read_unmentioned"`
 			TypingIndicator any `toml:"typing_indicator"`
 		} `toml:"signal"`
 	} `toml:"platforms"`

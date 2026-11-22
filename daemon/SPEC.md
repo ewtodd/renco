@@ -101,7 +101,10 @@ The daemon is the only writer of `state.db`. Clients never open it.
    change does not rewrite history. A Signal message uses its own timestamp; a
    queued one carries it through the queue.
 3. **Role alternation.** Never two same-role messages in a row; never a
-   synthetic user message injected mid-loop.
+   synthetic user message injected mid-loop. The one place user rows follow
+   each other in the store is a chat's read messages (`read_unmentioned`,
+   `phases/15-read-unmentioned.md`): the request joins a run of user rows into
+   one user message, a paragraph apart, each keeping its own send time.
 4. **Interrupt is not yield.** Interrupt stops the turn and records it;
    taking over a worker lets running tools finish, cancels an in-flight model
    request without keeping its output, and adds nothing to the transcript.
@@ -479,8 +482,11 @@ matches) and starts the same cooldown.
 
 - Signal adapter over signal-cli's HTTP JSON-RPC (`SIGNAL_HTTP_URL`): receive,
   send, typing, receipts, attachments, groups, allowlists, `require_mention`,
-  history backfill. Control messages (`/stop`, `/new`, `/sendnow`,
-  `/sendall`, `/status`, `/approve`, `/deny`, `/image`) bypass the queue.
+  and `read_unmentioned`: under `require_mention`, a group message that does
+  not mention the account is read into the chat's session with no turn and no
+  reply (`phases/15-read-unmentioned.md`). Control messages (`/stop`,
+  `/new`, `/sendnow`, `/sendall`, `/status`, `/approve`, `/deny`, `/image`)
+  bypass the queue.
   `/image [WIDTHxHEIGHT] <prompt>` sends the prompt as typed to `[images]`
   and the picture back as an attachment, changing the pictures sent with it
   if any; no model reads it and nothing enters the chat's session

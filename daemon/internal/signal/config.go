@@ -14,19 +14,23 @@ type Config struct {
 	Groups         []string // group ids; "*" is any
 	DMMode         string   // "allow" | "ignore"
 	RequireMention bool
-	PerUser        bool // group sessions per sender
+	// ReadUnmentioned keeps, under RequireMention, the group messages that do
+	// not mention the account: the chat's session reads them without a reply.
+	ReadUnmentioned bool
+	PerUser         bool // group sessions per sender
 }
 
 // ConfigFromEnv reads the SIGNAL_* settings through get.
 func ConfigFromEnv(get func(string) string) Config {
 	c := Config{
-		URL:            strings.TrimRight(strings.TrimSpace(get("SIGNAL_HTTP_URL")), "/"),
-		Account:        strings.TrimSpace(get("SIGNAL_ACCOUNT")),
-		Senders:        splitList(get("SIGNAL_ALLOWED_USERS")),
-		Groups:         splitList(get("SIGNAL_GROUP_ALLOWED_USERS")),
-		DMMode:         "allow",
-		RequireMention: Truthy(get("SIGNAL_REQUIRE_MENTION")),
-		PerUser:        true,
+		URL:             strings.TrimRight(strings.TrimSpace(get("SIGNAL_HTTP_URL")), "/"),
+		Account:         strings.TrimSpace(get("SIGNAL_ACCOUNT")),
+		Senders:         splitList(get("SIGNAL_ALLOWED_USERS")),
+		Groups:          splitList(get("SIGNAL_GROUP_ALLOWED_USERS")),
+		DMMode:          "allow",
+		RequireMention:  Truthy(get("SIGNAL_REQUIRE_MENTION")),
+		ReadUnmentioned: Truthy(get("SIGNAL_READ_UNMENTIONED")),
+		PerUser:         true,
 	}
 	if strings.ToLower(strings.TrimSpace(get("SIGNAL_DM_MODE"))) == "ignore" {
 		c.DMMode = "ignore"

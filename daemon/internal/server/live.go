@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +74,7 @@ type live struct {
 	hasSteer            bool
 	steerSentAt         time.Time              // when the first queued/steered message was sent
 	steerImages         []store.Image          // the images the steered messages attach
+	reads               []heldRead             // what readAt was given while a turn or compaction ran
 	nudges              map[string]*time.Timer // request id -> the pending desktop nudge
 	waiting             bool                   // the queue waits for a turn that ends done, or queue.steer
 	closing, unloaded   bool
@@ -236,11 +238,7 @@ func (l *live) onAgentLocked(e agent.Event) (progress map[string]any) {
 		l.emitSession()
 	case "message":
 		m := e.Message
-		l.announced, l.updated = m.Seq, m.TS
-		if l.preview == "" && m.Role == "user" {
-			l.preview = store.Preview(m.Content)
-		}
-		l.emit("message", map[string]any{"message": messageObj(*m)})
+		l.announce(*m)
 		open := l.tail[:0]
 		for _, t := range l.tail {
 			if t.reqID != "" {
@@ -329,9 +327,68 @@ func (l *live) finish(res agent.Result, err error) {
 	l.srv.maybeUnload(l)
 }
 
-// next starts what follows an ended turn: a pending steer, then the oldest
-// queue item unless the queue waits.
+// announce tells viewers of a stored row (mu held).
+func (l *live) announce(m store.Message) {
+	l.announced, l.updated = m.Seq, m.TS
+	if l.preview == "" && m.Role == "user" {
+		l.preview = store.Preview(m.Content)
+	}
+	l.emit("message", map[string]any{"message": messageObj(m)})
+}
+
+// heldRead is a message readAt holds until the session is free.
+type heldRead struct {
+	text   string
+	sentAt time.Time
+	images []store.Image
+}
+
+// readAt keeps text in the transcript as a user row without starting a turn
+// (an unmentioned group message, signal.Inbound.Unmentioned). While a turn or
+// a compaction runs it is held, and stored when that ends, ahead of whatever
+// runs next (mu taken here).
+func (l *live) readAt(text string, sentAt time.Time, images []store.Image) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.unloaded {
+		return errUnloaded
+	}
+	if l.closing {
+		return errors.New("the daemon is shutting down")
+	}
+	if l.running || l.compacting {
+		l.reads = append(l.reads, heldRead{text: text, sentAt: sentAt, images: images})
+		return nil
+	}
+	l.storeReads()
+	m, err := l.sess.ReadAt(context.Background(), text, images, sentAt)
+	if err != nil {
+		return err
+	}
+	l.announce(m)
+	return nil
+}
+
+// storeReads stores the held reads in order (mu held, the session free). One
+// that fails is logged and dropped: nobody is waiting on it.
+func (l *live) storeReads() {
+	for _, r := range l.reads {
+		m, err := l.sess.ReadAt(context.Background(), r.text, r.images, r.sentAt)
+		if err != nil {
+			log.Printf("signal: reading a held message into session %s: %v", l.id, err)
+			continue
+		}
+		l.announce(m)
+	}
+	l.reads = nil
+}
+
+// next starts what follows an ended turn: the reads held while it ran, then a
+// pending steer, then the oldest queue item unless the queue waits.
 func (l *live) next() {
+	if !l.running && !l.compacting {
+		l.storeReads()
+	}
 	if l.closing || l.running || l.compacting {
 		return
 	}
