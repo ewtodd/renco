@@ -479,7 +479,10 @@ matches) and starts the same cooldown.
 - Signal adapter over signal-cli's HTTP JSON-RPC (`SIGNAL_HTTP_URL`): receive,
   send, typing, receipts, attachments, groups, allowlists, `require_mention`,
   history backfill. Control messages (`/stop`, `/new`, `/sendnow`,
-  `/sendall`, `/status`, `/approve`, `/deny`) bypass the queue. A message's own
+  `/sendall`, `/status`, `/approve`, `/deny`, `/image`) bypass the queue.
+  `/image [WIDTHxHEIGHT] <prompt>` sends the prompt as typed to `[images]`
+  and the picture back as an attachment; no model reads it and nothing enters
+  the chat's session (`phases/14-images.md`). A message's own
   Signal timestamp stamps its user turn's API copy; a queued message keeps that
   timestamp in the queue. Reference: `gateway/platforms/signal.py`, the
   control-command path in `gateway/run.py`.

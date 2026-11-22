@@ -95,79 +95,48 @@ func (t generateImageTool) Run(ctx context.Context, env *Env, raw json.RawMessag
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return errorResult("invalid arguments: " + err.Error()), nil
 	}
-	prompt := strings.TrimSpace(a.Prompt)
-	if prompt == "" {
-		return errorResult("prompt is required: describe the picture to make"), nil
-	}
-	size, err := imageSize(a.Size)
-	if err != nil {
-		return errorResult(err.Error()), nil
-	}
 	n := 1
 	if a.N != nil {
 		n = *a.N
 	}
-	if n < 1 || n > imageMaxN {
-		return errorResult(fmt.Sprintf("n must be 1 to %d; got %d", imageMaxN, n)), nil
-	}
-	answer, err := t.request(ctx, prompt, size, n, a.Seed)
+	pics, err := t.g.Generate(ctx, env.SessionID, a.Prompt, a.Size, n, a.Seed)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
-	made := make([]madeImage, 0, len(answer))
-	for i, p := range answer {
-		m, err := decodeGenerated(p)
-		if err != nil {
-			return errorResult(fmt.Sprintf("picture %d of %d: %v", i+1, len(answer), err)), nil
-		}
-		made = append(made, m)
-	}
 
-	dir := t.g.Dir
-	if id := env.SessionID; id != "" && !strings.ContainsAny(id, `/\`) && id != "." && id != ".." {
-		dir = filepath.Join(dir, id)
-	}
-	stamp := time.Now().Format("20060102-150405")
 	chat := env.SendFile != nil
-	paths := make([]string, len(made))
-	entries := make([]map[string]any, len(made))
-	for i, m := range made {
-		path, err := saveNewPNG(dir, stamp+"-"+strconv.Itoa(i+1), m.png)
-		if err != nil {
-			return errorResult("saving the picture: " + err.Error()), nil
-		}
-		paths[i] = path
-		b := m.img.Bounds()
-		e := map[string]any{"size": fmt.Sprintf("%dx%d", b.Dx(), b.Dy())}
+	entries := make([]map[string]any, len(pics))
+	for i, p := range pics {
+		e := map[string]any{"size": fmt.Sprintf("%dx%d", p.Width, p.Height)}
 		if chat {
-			e["name"] = filepath.Base(path)
+			e["name"] = filepath.Base(p.Path)
 		} else {
-			e["path"] = path
+			e["path"] = p.Path
 		}
-		if m.from.Seed != nil {
-			e["seed"] = *m.from.Seed
+		if p.Seed != nil {
+			e["seed"] = *p.Seed
 		}
-		if r := strings.TrimSpace(m.from.Revised); r != "" && r != prompt {
-			e["revised_prompt"] = r
+		if p.Revised != "" {
+			e["revised_prompt"] = p.Revised
 		}
 		entries[i] = e
 	}
 	if chat {
-		for i, m := range made {
-			if err := env.SendFile(ctx, "", filepath.Base(paths[i]), "image/png", m.png); err != nil {
+		for i, p := range pics {
+			if err := env.SendFile(ctx, "", filepath.Base(p.Path), "image/png", p.PNG); err != nil {
 				return errorResult(fmt.Sprintf("the picture was made, but sending it to the chat failed (%d of %d sent): %v",
-					i, len(made), err)), nil
+					i, len(pics), err)), nil
 			}
 		}
 	}
 	attached := 0
 	if env.Vision && env.Attach != nil {
-		for i, m := range made {
-			view, err := viewCopy(m.img)
+		for _, p := range pics {
+			view, err := viewCopy(p.img)
 			if err != nil {
 				break
 			}
-			if _, err := env.Attach.Add(ctx, "image/jpeg", strings.TrimSuffix(filepath.Base(paths[i]), ".png")+".jpg", view); err != nil {
+			if _, err := env.Attach.Add(ctx, "image/jpeg", strings.TrimSuffix(filepath.Base(p.Path), ".png")+".jpg", view); err != nil {
 				break
 			}
 			attached++
@@ -177,12 +146,12 @@ func (t generateImageTool) Run(ctx context.Context, env *Env, raw json.RawMessag
 	var notes []string
 	if chat {
 		res["sent_to_chat"] = true
-		notes = append(notes, plural(len(made), "The picture is", "The pictures are")+
+		notes = append(notes, plural(len(pics), "The picture is", "The pictures are")+
 			" already in the chat, sent as an attachment: tell the user it is there, without sending it again.")
 	}
 	if attached > 0 {
 		res["attached"] = true
-		if attached == len(made) {
+		if attached == len(pics) {
 			notes = append(notes, plural(attached, "A copy is", "Copies are")+" attached to this result for you to look at.")
 		} else {
 			notes = append(notes, fmt.Sprintf("Copies of the first %d are attached to this result for you to look at.", attached))
@@ -192,6 +161,65 @@ func (t generateImageTool) Run(ctx context.Context, env *Env, raw json.RawMessag
 		res["note"] = strings.Join(notes, " ")
 	}
 	return jsonResult(res)
+}
+
+// Picture is one picture Generate made and saved.
+type Picture struct {
+	Path          string // the saved PNG
+	PNG           []byte
+	Width, Height int
+	Seed          *int64 // the server's seed for it, when it gives one
+	Revised       string // the server's revised prompt, when it differs from the prompt
+	img           image.Image
+}
+
+// Generate makes n pictures of prompt (size "" for 1024x1024, else
+// WIDTHxHEIGHT, 256 to 2048 a side; n 1 to 4) and saves each as a new PNG
+// under Dir/sub, or under Dir when sub is "" or not a plain name. A blank
+// prompt or a bad size or count fails before any request; a failed request
+// is the server's own message; nothing is saved unless every picture decodes.
+func (g ImageGen) Generate(ctx context.Context, sub, prompt, size string, n int, seed *int64) ([]Picture, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return nil, errors.New("prompt is required: describe the picture to make")
+	}
+	size, err := imageSize(size)
+	if err != nil {
+		return nil, err
+	}
+	if n < 1 || n > imageMaxN {
+		return nil, fmt.Errorf("n must be 1 to %d; got %d", imageMaxN, n)
+	}
+	answer, err := g.request(ctx, prompt, size, n, seed)
+	if err != nil {
+		return nil, err
+	}
+	made := make([]madeImage, 0, len(answer))
+	for i, p := range answer {
+		m, err := decodeGenerated(p)
+		if err != nil {
+			return nil, fmt.Errorf("picture %d of %d: %v", i+1, len(answer), err)
+		}
+		made = append(made, m)
+	}
+	dir := g.Dir
+	if sub != "" && !strings.ContainsAny(sub, `/\`) && sub != "." && sub != ".." {
+		dir = filepath.Join(dir, sub)
+	}
+	stamp := time.Now().Format("20060102-150405")
+	pics := make([]Picture, len(made))
+	for i, m := range made {
+		path, err := saveNewPNG(dir, stamp+"-"+strconv.Itoa(i+1), m.png)
+		if err != nil {
+			return nil, errors.New("saving the picture: " + err.Error())
+		}
+		b := m.img.Bounds()
+		pics[i] = Picture{Path: path, PNG: m.png, Width: b.Dx(), Height: b.Dy(), Seed: m.from.Seed, img: m.img}
+		if r := strings.TrimSpace(m.from.Revised); r != prompt {
+			pics[i].Revised = r
+		}
+	}
+	return pics, nil
 }
 
 func plural(n int, one, many string) string {
@@ -222,8 +250,8 @@ func imageSize(s string) (string, error) {
 // not loaded (maitred's 503 while another llm-mode is up) stays so until the
 // admin switches, so a retry would only wait. A failure is the server's own
 // message (serverImageError), or what kept the request from an answer.
-func (t generateImageTool) request(ctx context.Context, prompt, size string, n int, seed *int64) ([]generatedImage, error) {
-	body := map[string]any{"model": t.g.Model, "prompt": prompt, "size": size, "n": n, "output_format": "png"}
+func (g ImageGen) request(ctx context.Context, prompt, size string, n int, seed *int64) ([]generatedImage, error) {
+	body := map[string]any{"model": g.Model, "prompt": prompt, "size": size, "n": n, "output_format": "png"}
 	if seed != nil {
 		body["seed"] = *seed
 	}
@@ -233,13 +261,13 @@ func (t generateImageTool) request(ctx context.Context, prompt, size string, n i
 	}
 	ctx, cancel := context.WithTimeout(ctx, imageTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.g.BaseURL, "/")+"/images/generations", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(g.BaseURL, "/")+"/images/generations", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if t.g.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+t.g.APIKey)
+	if g.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+g.APIKey)
 	}
 	failed := func(err error) error {
 		switch {

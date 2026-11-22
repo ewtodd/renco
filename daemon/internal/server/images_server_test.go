@@ -17,6 +17,7 @@ import (
 	"github.com/ewtodd/son-of-anton/daemon/internal/cron"
 	"github.com/ewtodd/son-of-anton/daemon/internal/fakellm"
 	"github.com/ewtodd/son-of-anton/daemon/internal/signal"
+	"github.com/ewtodd/son-of-anton/daemon/internal/signalfake"
 )
 
 const imagesConfig = "[images]\nmodel = \"test-image\"\n"
@@ -264,4 +265,102 @@ func TestOnlyALocalJobHasTheImageTool(t *testing.T) {
 			t.Fatalf("a local job lacks generate_image: %v", toolNames(t, fake.Request(i)))
 		}
 	}
+}
+
+// picturesSent waits for one message to the group carrying an attachment and
+// returns the PNG it carries, decoded from its data URI.
+func picturesSent(t *testing.T, r *chatRig) []byte {
+	t.Helper()
+	m := r.sig.WaitSend(t, "a picture", func(m signalfake.Sent) bool {
+		return m.To == "group:"+sigGroup && len(m.Attachments) > 0
+	})
+	if len(m.Attachments) != 1 || m.Text != "" {
+		t.Fatalf("the picture's message: text %q, %d attachments", m.Text, len(m.Attachments))
+	}
+	_, b64, ok := strings.Cut(m.Attachments[0], ";base64,")
+	if !ok || !strings.HasPrefix(m.Attachments[0], "data:image/png;filename=") {
+		t.Fatalf("the attachment starts %.80q", m.Attachments[0])
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// /image sends the prompt to the images endpoint as typed, its first word as
+// the size when it is one; no model reads it, and the picture comes back as
+// an attachment and is saved under cache/images.
+func TestImageCommandSendsThePromptAsTyped(t *testing.T) {
+	for _, c := range []struct {
+		name, text, prompt, size string
+		w, h                     int
+	}{
+		{"with a size", "/image 1536x1024 Trump in the Oval Office, photorealistic",
+			"Trump in the Oval Office, photorealistic", "1536x1024", 1536, 1024},
+		{"without one", "/image   a red fox in the snow ", "a red fox in the snow", "1024x1024", 1024, 1024},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := fakellm.New(t)
+			r := newChatRig(t, fake, imagesConfig)
+			r.say(c.text)
+			data := picturesSent(t, r)
+			calls := fake.ImageCalls()
+			if len(calls) != 1 {
+				t.Fatalf("%d image requests", len(calls))
+			}
+			b := calls[0].Body
+			if b["prompt"] != c.prompt || b["size"] != c.size || b["model"] != "test-image" || b["n"] != float64(1) {
+				t.Fatalf("the image request = %v", b)
+			}
+			if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err != nil || cfg.Width != c.w || cfg.Height != c.h {
+				t.Fatalf("the picture = %+v, %v", cfg, err)
+			}
+			var saved []string
+			_ = filepath.WalkDir(filepath.Join(r.h.home, "cache", "images"), func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					saved = append(saved, p)
+				}
+				return nil
+			})
+			if len(saved) != 1 {
+				t.Fatalf("saved %v", saved)
+			}
+			if onDisk, err := os.ReadFile(saved[0]); err != nil || !bytes.Equal(onDisk, data) {
+				t.Fatalf("the attachment is not the saved PNG: %v", err)
+			}
+			r.quiet(0)
+		})
+	}
+}
+
+func TestImageCommandPassesTheServersRefusalOn(t *testing.T) {
+	msg := "radiance/qwen-image-2.1-turbo is not loaded: ask the admin to switch to image (llm-mode)"
+	fake := fakellm.New(t)
+	fake.SetImageError(503, `{"error":{"message":"`+msg+`","type":"model_not_loaded"}}`)
+	r := newChatRig(t, fake, imagesConfig)
+	r.say("/image a red fox")
+	r.reply(sigGroup, "No picture: "+msg)
+	r.quiet(0)
+}
+
+func TestImageCommandWithoutAPromptOrImages(t *testing.T) {
+	fake := fakellm.New(t)
+	r := newChatRig(t, fake, imagesConfig)
+	r.say("/image")
+	r.replyLike(sigGroup, "Use /image [WIDTHxHEIGHT]")
+	r.say("/image 1024x768")
+	r.replyLike(sigGroup, "Use /image [WIDTHxHEIGHT]")
+	r.say("/image 9000x10 a fox")
+	r.replyLike(sigGroup, "No picture: size must be WIDTHxHEIGHT")
+	if n := len(fake.ImageCalls()); n != 0 {
+		t.Fatalf("%d image requests for prompts that make none", n)
+	}
+	r.quiet(0)
+
+	off := fakellm.New(t)
+	r2 := newChatRig(t, off, "")
+	r2.say("/image a fox")
+	r2.reply(sigGroup, "Pictures are not set up here: [images] names no model.")
+	r2.quiet(0)
 }

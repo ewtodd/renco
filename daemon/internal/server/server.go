@@ -155,13 +155,14 @@ type Server struct {
 	// AskUserQuestion, relay and cronjob.
 	regSignalCron *tools.Registry
 	cron          *cronSched
-	web           *tools.Web   // the web tools' settings, shared by every session
-	mcp           *mcp.Manager // nil: no MCP server is enabled
-	lsp           *lsp.Service // nil: LSP is disabled
-	chats         *chatHub     // nil: Signal is off
-	served        sync.Map     // session id -> the model that answered its last reply in this run
-	noted         sync.Map     // chat stamp -> the models note last given to that chat in this run
-	polled        statusSeen   // the last relay status each chat got for each worker, in this run
+	web           *tools.Web      // the web tools' settings, shared by every session
+	mcp           *mcp.Manager    // nil: no MCP server is enabled
+	lsp           *lsp.Service    // nil: LSP is disabled
+	img           *tools.ImageGen // nil: [images] names no model (no generate_image, no /image)
+	chats         *chatHub        // nil: Signal is off
+	served        sync.Map        // session id -> the model that answered its last reply in this run
+	noted         sync.Map        // chat stamp -> the models note last given to that chat in this run
+	polled        statusSeen      // the last relay status each chat got for each worker, in this run
 	mem           *memory.Store
 	idx           *recall.Index   // nil: recall is off
 	chk           *check.Checker  // nil: the gateway's end-of-turn checker is off
@@ -207,15 +208,16 @@ func New(o Options) (*Server, error) {
 	mcpm := MCPManager(cfg, o.Home)
 	lspS := LSPService(cfg)
 	base := tools.Builtin()
-	if img, err := ImageTool(cfg, o.Home); err != nil {
-		log.Printf("images: %v; generate_image is off", err)
+	img, err := imageGen(cfg, o.Home)
+	if err != nil {
+		log.Printf("images: %v; generate_image and /image are off", err)
 	} else if img != nil {
-		base = append(base, img)
+		base = append(base, tools.GenerateImage(*img))
 	}
 	if mcpm != nil {
 		base = append(base, tools.MCPTools(mcpm.Names())...)
 	}
-	s := &Server{opt: o, cfg: cfg, st: st, reg: tools.NewRegistry(base...), mcp: mcpm, lsp: lspS, mem: mem, idx: idx,
+	s := &Server{opt: o, cfg: cfg, st: st, reg: tools.NewRegistry(base...), mcp: mcpm, lsp: lspS, img: img, mem: mem, idx: idx,
 		live: map[string]*live{}, indexed: map[string]int64{}, conns: map[*conn]struct{}{},
 		meta: map[string]map[string]metaEntry{}, metaAt: map[string]time.Time{}, metaFail: map[string]time.Time{},
 		learned: map[string]int{}, notify: runNotify}

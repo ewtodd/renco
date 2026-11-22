@@ -34,11 +34,14 @@ import (
 )
 
 const (
-	ackEvery      = 30 * time.Second
-	typingEvery   = 5 * time.Second
-	quoteMax      = 500
-	queuedAck     = "Got it. This will be handled after the current task is done."
-	commandsHelp  = "/new, /stop, /status, /model, /sendnow, /sendall, /approve, /deny"
+	ackEvery     = 30 * time.Second
+	typingEvery  = 5 * time.Second
+	quoteMax     = 500
+	queuedAck    = "Got it. This will be handled after the current task is done."
+	commandsHelp = "/new, /stop, /status, /model, /sendnow, /sendall, /approve, /deny, /image"
+	imageUsage   = "Use /image [WIDTHxHEIGHT] and what to draw, such as /image 1536x1024 a lighthouse at dusk. " +
+		"It goes to the image model as you typed it; no chat model reads it."
+	noImages      = "Pictures are not set up here: [images] names no model."
 	noApproval    = "No approval is pending."
 	nothingToStop = "There is nothing running to stop."
 )
@@ -125,6 +128,7 @@ type chatState struct {
 	out   *outbox // messages to the chat, in order
 	work  *outbox // inbound messages, in order
 	cmds  *outbox // control commands, in order
+	pics  *outbox // /image pictures, in order, so a slow one holds up no command
 
 	sessMu sync.Mutex // picking, creating and replacing the chat's session
 
@@ -151,8 +155,9 @@ func (h *chatHub) state(stamp string) *chatState {
 	if cs, ok := h.chats[stamp]; ok {
 		return cs
 	}
-	cs := &chatState{hub: h, stamp: stamp, to: replyTarget(stamp), out: new(outbox), work: new(outbox), cmds: new(outbox)}
-	for _, o := range []*outbox{cs.out, cs.work, cs.cmds} {
+	cs := &chatState{hub: h, stamp: stamp, to: replyTarget(stamp), out: new(outbox), work: new(outbox), cmds: new(outbox),
+		pics: new(outbox)}
+	for _, o := range []*outbox{cs.out, cs.work, cs.cmds, cs.pics} {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
@@ -1131,9 +1136,66 @@ func (h *chatHub) command(cs *chatState, name, args string, ts int64) {
 			idTok, reason = first, strings.TrimSpace(rest)
 		}
 		cs.say(h.resolveApproval(cs, idTok, false, false, reason))
+	case "image":
+		h.image(cs, args)
 	default:
 		cs.say("/" + name + " is not a command here. Available: " + commandsHelp + ".")
 	}
+}
+
+// image is /image [WIDTHxHEIGHT] prompt: the prompt goes to the images
+// endpoint exactly as typed and the picture comes back as an attachment. No
+// model reads it and nothing enters the chat's session, so what comes back,
+// or the refusal, is the image server's alone. It runs on the chat's pics
+// queue: a picture takes seconds, and /stop must not wait for one.
+func (h *chatHub) image(cs *chatState, args string) {
+	g := h.srv.img
+	if g == nil {
+		cs.say(noImages)
+		return
+	}
+	size, prompt := "", strings.TrimSpace(args)
+	first, rest := prompt, ""
+	if i := strings.IndexFunc(prompt, unicode.IsSpace); i >= 0 {
+		first, rest = prompt[:i], strings.TrimSpace(prompt[i:])
+	}
+	if sizeWord(first) {
+		size, prompt = first, rest
+	}
+	if prompt == "" {
+		cs.say(imageUsage)
+		return
+	}
+	cs.pics.push(func() {
+		_, sess := h.current(cs)
+		pics, err := g.Generate(h.srv.base, sess, prompt, size, 1, nil)
+		if err != nil {
+			cs.say("No picture: " + err.Error())
+			return
+		}
+		for _, p := range pics {
+			if err := cs.sendFile(h.srv.base, "", filepath.Base(p.Path), "image/png", p.PNG); err != nil {
+				cs.say("The picture was made but could not be sent: " + err.Error())
+				return
+			}
+		}
+	})
+}
+
+// sizeWord says whether w is a WIDTHxHEIGHT word, such as 1536x1024: the
+// first word of /image's arguments is its size only then. Whether the size
+// is allowed is Generate's to say.
+func sizeWord(w string) bool {
+	ws, hs, ok := strings.Cut(strings.ToLower(w), "x")
+	if !ok || ws == "" || hs == "" {
+		return false
+	}
+	for _, r := range ws + hs {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // namesApproval says whether tok is the id prefix of a waiting approval.

@@ -87,7 +87,8 @@ counterpart), named like `relay`, `cronjob` and `session_search`.
 
 ## Registration
 
-`server.ImageTool(cfg, home)` builds it. Present only when configured:
+`server.ImageTool(cfg, home)` builds it from `server.imageGen`, which `/image`
+also uses. Present only when configured:
 
 - after the builtins in the daemon's base registry, so interactive sessions
   (workers too), cron jobs that deliver locally, and `general-purpose`
@@ -98,6 +99,28 @@ counterpart), named like `relay`, `cronjob` and `session_search`.
 
 A tool list is fixed when a session starts (invariant 1), so a config change
 reaches sessions at the next restart.
+
+## /image in a chat
+
+`/image [WIDTHxHEIGHT] <prompt>` makes one picture with no model in between.
+With generate_image, the chat's model decides whether to make the picture
+and writes its prompt, so a refusal can be the chat model's own; here the
+image server is the only judge of what was typed.
+
+- A control command (`parseCommand`): it never reaches the model, and nothing
+  of it enters the chat's session, so the conversation and its cache are
+  untouched and the model does not know the picture was made.
+- The first word is the size when it is digits `x` digits; the rest, trimmed,
+  is the prompt, sent exactly as typed, `n` 1. `tools.ImageGen.Generate`
+  (shared with the tool) checks the size, asks once and saves the PNG under
+  `cache/images/<the chat's session>/` (`cache/images/` when it has none).
+- The picture is sent through `chatState.sendFile` with no text. A failure is
+  one message, `No picture: ` and the server's own words (or why the size was
+  refused); `/image` with no prompt answers how to use it; with `[images]`
+  unset it says pictures are not set up.
+- It runs on the chat's own `pics` queue, after `/image`s before it: a
+  picture takes seconds, and `/stop`, the other commands and messages must
+  not wait for one.
 
 ## Tests (written first)
 
@@ -117,3 +140,8 @@ reaches sessions at the next restart.
   cron job has the tool and a Signal-bound one does not.
 - `cmd/soa-d`: `oneshot` with `[images]` offers the tool and saves the
   picture; with an unknown provider it says so on stderr and runs without it.
+- `internal/server`, `/image`: the prompt as typed and the leading size go in
+  one request with no model request, the picture comes back as an attachment
+  and is saved; the server's refusal comes back as `No picture: ` and its
+  words; no prompt (or a size alone) answers the usage, an out-of-range size
+  is refused before any request, and `[images]` unset says so.
