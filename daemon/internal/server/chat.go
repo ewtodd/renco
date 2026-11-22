@@ -28,6 +28,7 @@ import (
 	"github.com/ewtodd/son-of-anton/daemon/internal/check"
 	"github.com/ewtodd/son-of-anton/daemon/internal/config"
 	"github.com/ewtodd/son-of-anton/daemon/internal/prompt"
+	"github.com/ewtodd/son-of-anton/daemon/internal/provider"
 	"github.com/ewtodd/son-of-anton/daemon/internal/signal"
 	"github.com/ewtodd/son-of-anton/daemon/internal/store"
 	"github.com/ewtodd/son-of-anton/daemon/internal/tools"
@@ -142,6 +143,10 @@ type chatState struct {
 	typing  context.CancelFunc
 	// downWarned is the model the chat last warned about (once per outage).
 	downWarned string
+	// prefill waits for the chat to go quiet (prefillLater); prefillStop
+	// cancels the prefill in flight.
+	prefill     *time.Timer
+	prefillStop context.CancelFunc
 }
 
 // pendingReq is an approval or a question waiting for the chat's answer.
@@ -803,6 +808,7 @@ func (h *chatHub) read(cs *chatState, in signal.Inbound) {
 			}
 			if err == nil {
 				s.maybeUnload(l)
+				h.prefillLater(cs)
 				return
 			}
 		}
@@ -812,6 +818,92 @@ func (h *chatHub) read(cs *chatState, in signal.Inbound) {
 		return
 	}
 	log.Printf("signal: reading a message in %s: the session kept unloading", cs.stamp)
+}
+
+// prefillTimeout bounds a prefill-only request; a cold prefill of a full
+// window takes well under it.
+const prefillTimeout = 5 * time.Minute
+
+// prefillLater has the chat's prompt prefilled once the chat stays quiet for
+// config.PrefillAfter: each read message starts the wait over.
+func (h *chatHub) prefillLater(cs *chatState) {
+	d := h.srv.cfg.PrefillAfter()
+	if d <= 0 {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.prefill != nil {
+		cs.prefill.Stop()
+	}
+	cs.prefill = time.AfterFunc(d, func() { cs.work.push(func() { h.prefillNow(cs) }) })
+}
+
+// prefillNow sends the request the chat's next turn would start with as a
+// prefill-only request (provider.Prefill), so the server has the read messages
+// prefilled before someone mentions the account. Only on the model that last
+// answered the chat, when it takes such requests (config.TakesPrefill), and
+// only while the session is idle and ends on read rows; a chat whose day is
+// over is left alone, since its next message opens a new session. The
+// request runs on its own, so a message that comes meanwhile is not held up
+// (the server gives a prefill's slot to a real request), and a newer prefill
+// of the chat cancels it.
+func (h *chatHub) prefillNow(cs *chatState) {
+	s := h.srv
+	cs.sessMu.Lock()
+	id, err := s.st.ChatSession(s.base, cs.stamp)
+	if err != nil || s.chatDayOver(s.base, id, time.Now()) {
+		cs.sessMu.Unlock()
+		return
+	}
+	model := s.lastServed(id)
+	if model == "" || !s.cfg.TakesPrefill(model) {
+		cs.sessMu.Unlock()
+		return
+	}
+	ep, err := s.cfg.Endpoint(model)
+	if err != nil {
+		cs.sessMu.Unlock()
+		log.Printf("signal: prefilling %s: %v", cs.stamp, err)
+		return
+	}
+	l, err := s.load(s.base, id)
+	if err != nil {
+		cs.sessMu.Unlock()
+		log.Printf("signal: prefilling %s: %v", cs.stamp, err)
+		return
+	}
+	req, ok, err := l.prefillRequest(ep.Model)
+	cs.sessMu.Unlock()
+	s.maybeUnload(l)
+	if err != nil {
+		log.Printf("signal: prefilling %s: %v", cs.stamp, err)
+	}
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.base, prefillTimeout)
+	cs.mu.Lock()
+	if cs.prefillStop != nil {
+		cs.prefillStop()
+	}
+	cs.prefillStop = cancel
+	cs.mu.Unlock()
+	s.turns.Add(1)
+	go func() {
+		defer s.turns.Done()
+		defer cancel()
+		began := time.Now()
+		got, err := provider.New(ep.BaseURL, ep.APIKey).Prefill(ctx, req)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Printf("signal: prefilling %s on %s: %v", cs.stamp, model, err)
+		case err == nil:
+			log.Printf("signal: prefilled %s on %s in %s: %d prompt tokens, %d cached (%d restored), %d held, complete %v",
+				cs.stamp, model, time.Since(began).Round(time.Millisecond), got.PromptTokens, got.CachedTokens,
+				got.RestoredTokens, got.Positions, got.Complete)
+		}
+	}()
 }
 
 // chatSessionModel is the model the chat follows: the instance's chat model,

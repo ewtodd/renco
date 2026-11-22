@@ -110,6 +110,8 @@ type Server struct {
 	imageBody   string // and this body
 	imageFormat string // "jpeg" answers JPEG whatever was asked; "" PNG
 	imageCalls  []ImageCall
+
+	prefills [][]byte // the bodies of prefill-only requests, kept out of bodies
 }
 
 // New starts a fake that answers the given turns in order.
@@ -132,6 +134,43 @@ func New(t testing.TB, turns ...Turn) *Server {
 // Handler is the fake's http.Handler, for a test that serves it behind its
 // own middleware.
 func (s *Server) Handler() http.Handler { return s.mux }
+
+// Prefills returns a copy of every prefill-only request body (max_tokens 0),
+// in order. They take no turn and are not counted by Count, Bodies or
+// Messages; each is answered with a stream carrying only usage, as eklow
+// answers one: every prompt token prefilled, none cached.
+func (s *Server) Prefills() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, len(s.prefills))
+	for i, b := range s.prefills {
+		out[i] = append([]byte(nil), b...)
+	}
+	return out
+}
+
+// prefillOnly answers body if it is a prefill-only request (an explicit
+// max_tokens 0, streamed) and reports whether it was one.
+func (s *Server) prefillOnly(w http.ResponseWriter, body []byte) bool {
+	var req struct {
+		MaxTokens *int `json:"max_tokens"`
+		Stream    bool `json:"stream"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.MaxTokens == nil || *req.MaxTokens != 0 || !req.Stream {
+		return false
+	}
+	s.mu.Lock()
+	s.prefills = append(s.prefills, body)
+	s.mu.Unlock()
+	tokens := len(body) / 4
+	w.Header().Set("Content-Type", "text/event-stream")
+	usage, _ := json.Marshal(map[string]any{"id": "prefill", "object": "chat.completion.chunk", "choices": []any{},
+		"usage": map[string]any{"prompt_tokens": tokens, "completion_tokens": 0, "total_tokens": tokens,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 0},
+			"prefill":               map[string]any{"positions": tokens, "complete": true}}})
+	fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", usage)
+	return true
+}
 
 // Count is the number of requests received so far.
 func (s *Server) Count() int {
@@ -225,6 +264,9 @@ func streamCheck(idx int, path string, body []byte) (model, refused string) {
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
+	if s.prefillOnly(w, body) {
+		return
+	}
 	s.mu.Lock()
 	idx := len(s.bodies)
 	s.bodies = append(s.bodies, body)

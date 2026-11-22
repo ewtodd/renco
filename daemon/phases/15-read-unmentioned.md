@@ -49,11 +49,34 @@ is a turn as before.
 - Read rows are ordinary user rows to everything else: compaction, recall
   indexing (at the next turn), session search, the terminal UI and viewers.
 
+## Prefilling a quiet chat
+
+Read rows only save time if the model's server has them prefilled before the
+tag. eklow takes a prefill-only request (`max_tokens` 0: it prefills the
+prompt into a slot and its disk prefix cache, generates nothing, gives the
+slot to any real request that needs it, and answers with usage).
+
+- `[custom_providers.<p>.models."<id>"] prefill_only = true` declares a model
+  whose server takes one (`config.TakesPrefill`). Nothing else is sent one.
+- After a read is stored, the chat waits for `[platforms.signal]
+  prefill_after` seconds of quiet (default 10, 0 off); each read starts the
+  wait over. Then, on the chat's work queue, if the session is idle, has no
+  held reads or steer, its day is not over, and the model that last answered
+  it (`lastServed`, maitred's `x-maitred-model`) takes prefill-only requests,
+  the request the next turn would start with (`Session.PrefillRequest`: the
+  same messages up to the read rows, the session's tools and effort) goes to
+  that model by name, not to the route: a route can hand it to a server that
+  takes no such request.
+- It runs off the work queue, so a message that comes meanwhile is not held
+  up, and a newer prefill of the chat cancels it. One attempt, five minutes at
+  most; its usage is logged (`signal: prefilled …`), a failure too.
+- `provider.Prefill` streams like every request (`max_tokens` 0 is sent, not
+  omitted) and reads only the usage chunk, with eklow's `restored_tokens` and
+  `prefill.{positions,complete}`.
+
 ## Not in 15
 
-Warming the engine's cache as reads arrive (a prefill-only request after the
-chat goes quiet), which waits on eklow's prefill-only request and disk prefix
-cache. A limit on how much unanswered conversation a session holds: compaction
+A limit on how much unanswered conversation a session holds: compaction
 covers it.
 
 ## Tests
@@ -65,4 +88,11 @@ covers it.
 - `internal/server` (`chat_read_server_test.go`): unmentioned messages are
   read with no request or send and a command in one is text; a read during a
   turn follows its reply with no queued ack; without the setting they are
-  dropped as before.
+  dropped as before; a quiet chat is prefilled once, on the model that last
+  answered it, with the messages, tools and effort its next turn sends; a
+  model without `prefill_only` is sent none.
+- `internal/agent`: `PrefillRequest` is the next turn's start, and nothing
+  after a reply. `internal/provider`: `Prefill` sends `max_tokens` 0 and reads
+  the usage; refusals and a reply without usage are errors.
+- `internal/fakellm` answers a prefill-only request apart from the scripted
+  turns (`Prefills`).

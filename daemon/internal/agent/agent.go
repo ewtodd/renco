@@ -518,6 +518,34 @@ func (s *Session) ReadAt(ctx context.Context, text string, images []store.Image,
 	return m, nil
 }
 
+// PrefillRequest is the request the session's next turn would start with, up
+// to its last stored row, on model and with the session's effort and tools:
+// for provider.Prefill, so a server with a prefix cache holds the transcript
+// before the turn comes. ok is false when there is nothing to prefill (the
+// transcript does not end on rows read without a turn, Session.ReadAt) or a
+// turn or a compaction runs.
+func (s *Session) PrefillRequest(ctx context.Context, model string) (req provider.Request, ok bool, err error) {
+	s.mu.Lock()
+	busy := s.turn != nil || s.comp.compacting
+	effort := s.effort
+	s.mu.Unlock()
+	if busy {
+		return provider.Request{}, false, nil
+	}
+	msgs, err := s.build(ctx, "", nil)
+	if err != nil {
+		return provider.Request{}, false, err
+	}
+	if msgs[len(msgs)-1].Role != "user" {
+		return provider.Request{}, false, nil
+	}
+	req = provider.Request{Model: model, ReasoningEffort: effort, Messages: msgs}
+	if reg := s.registry(); reg != nil {
+		req.Tools = reg.Schemas()
+	}
+	return req, true, nil
+}
+
 // SendMediaAt is Send with the images the turn's user message attaches. Each
 // becomes an image part after the text on the wire and is stored with the
 // user row. A transcript carrying images the active model cannot take fails

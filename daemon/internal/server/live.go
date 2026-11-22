@@ -11,6 +11,7 @@ import (
 
 	"github.com/ewtodd/son-of-anton/daemon/internal/agent"
 	"github.com/ewtodd/son-of-anton/daemon/internal/approval"
+	"github.com/ewtodd/son-of-anton/daemon/internal/provider"
 	"github.com/ewtodd/son-of-anton/daemon/internal/report"
 	"github.com/ewtodd/son-of-anton/daemon/internal/store"
 	"github.com/ewtodd/son-of-anton/daemon/internal/tools"
@@ -367,6 +368,17 @@ func (l *live) readAt(text string, sentAt time.Time, images []store.Image) error
 	}
 	l.announce(m)
 	return nil
+}
+
+// prefillRequest is the session's agent.Session.PrefillRequest on model, when
+// nothing runs, waits to run or waits to be read (mu taken here).
+func (l *live) prefillRequest(model string) (provider.Request, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.unloaded || l.closing || l.running || l.compacting || l.hasSteer || len(l.reads) > 0 {
+		return provider.Request{}, false, nil
+	}
+	return l.sess.PrefillRequest(context.Background(), model)
 }
 
 // storeReads stores the held reads in order (mu held, the session free). One

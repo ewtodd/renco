@@ -120,7 +120,10 @@ turn asks whether to stop the turn or leave it running.
 In a group, `[platforms.signal] require_mention = true` has fiona answer only
 when she is tagged. Add `read_unmentioned = true` and she still reads every
 other message from an allowed member into the chat's conversation, without
-answering it, so a tagged question can build on what was said before.
+answering it, so a tagged question can build on what was said before. When
+the chat goes quiet (`prefill_after`, 10 s) and the model that last answered
+declares `prefill_only` (eklow does), its server prefills the conversation
+then, so the tagged reply does not wait on it.
 
 fiona runs on `gateway.model` (here maitred's `fiona` route: whatever eklow
 serves) and falls back to `model.default` when it is down. Each message tells

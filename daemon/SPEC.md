@@ -484,9 +484,11 @@ matches) and starts the same cooldown.
   send, typing, receipts, attachments, groups, allowlists, `require_mention`,
   and `read_unmentioned`: under `require_mention`, a group message that does
   not mention the account is read into the chat's session with no turn and no
-  reply (`phases/15-read-unmentioned.md`). Control messages (`/stop`,
-  `/new`, `/sendnow`, `/sendall`, `/status`, `/approve`, `/deny`, `/image`)
-  bypass the queue.
+  reply, and once the chat goes quiet (`prefill_after`) its next turn's
+  request is prefilled on the model that last answered it, if that model
+  declares `prefill_only` (`phases/15-read-unmentioned.md`). Control
+  messages (`/stop`, `/new`, `/sendnow`, `/sendall`, `/status`, `/approve`,
+  `/deny`, `/image`) bypass the queue.
   `/image [WIDTHxHEIGHT] <prompt>` sends the prompt as typed to `[images]`
   and the picture back as an attachment, changing the pictures sent with it
   if any; no model reads it and nothing enters the chat's session

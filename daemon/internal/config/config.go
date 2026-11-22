@@ -172,6 +172,9 @@ type Config struct {
 			RequireMention  any `toml:"require_mention"`
 			ReadUnmentioned any `toml:"read_unmentioned"`
 			TypingIndicator any `toml:"typing_indicator"`
+			// PrefillAfter is how many seconds a chat that read messages stays
+			// quiet before its prompt is prefilled (see PrefillAfter).
+			PrefillAfter *int `toml:"prefill_after"`
 		} `toml:"signal"`
 	} `toml:"platforms"`
 	AuxTasks        map[string]AuxiliaryTask  `toml:"auxiliary"`
@@ -225,6 +228,10 @@ type ModelRoute struct {
 	// otherwise vision-capable endpoint. Unset follows [model]
 	// .supports_vision (see SupportsVision).
 	SupportsVision *bool `toml:"supports_vision"`
+	// PrefillOnly declares that the model's server takes a prefill-only
+	// request (max_tokens 0: the prompt is prefilled into its cache and
+	// nothing is generated). Unset is false.
+	PrefillOnly bool `toml:"prefill_only"`
 }
 
 // Endpoint is a resolved, ready-to-use model endpoint.
@@ -436,6 +443,30 @@ func (c *Config) SupportsVision(model string) bool {
 		return *c.Model.SupportsVision
 	}
 	return true
+}
+
+// TakesPrefill says whether model's route under the model provider declares
+// prefill_only.
+func (c *Config) TakesPrefill(model string) bool {
+	if to, ok := c.Models.Renamed[model]; ok && to != "" {
+		model = to
+	}
+	return c.CustomProviders[c.Model.Provider].Models[model].PrefillOnly
+}
+
+// PrefillAfter is how long a chat that read messages without a turn
+// ([platforms.signal] read_unmentioned) stays quiet before its prompt is
+// prefilled on the model that last answered it, when that model takes
+// prefill-only requests (TakesPrefill). The default is 10 s; 0 or less turns
+// it off.
+func (c *Config) PrefillAfter() time.Duration {
+	if t := c.Platforms.Signal.PrefillAfter; t != nil {
+		if *t <= 0 {
+			return 0
+		}
+		return time.Duration(*t) * time.Second
+	}
+	return 10 * time.Second
 }
 
 // AuxiliaryTask is one [auxiliary.<task>] table. provider is accepted and

@@ -136,6 +136,48 @@ func TestAReadImageJoinsTheNextTurn(t *testing.T) {
 	}
 }
 
+// PrefillRequest is the next turn's request up to its last stored row: the
+// same messages, the read rows as its last user message, the session's
+// effort, on the model asked for. After a turn's reply there is nothing to
+// prefill.
+func TestPrefillRequestIsTheNextTurnsStart(t *testing.T) {
+	st := newStore(t)
+	fake := fakellm.New(t, fakellm.Turn{Content: "one"}, fakellm.Turn{Content: "two"})
+	r := runner(st, fake, "sys "+prompt.Guidance, nil)
+	r.MessageTimestamps = true
+	s, err := r.NewSession(ctx, "chat", "/w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, s, "hello")
+	if _, ok, err := s.PrefillRequest(ctx, "eklow/bolt"); ok || err != nil {
+		t.Fatalf("after a reply: ok %v, err %v", ok, err)
+	}
+	for _, m := range []string{"Mom: dinner at six?", "Dad: or seven?"} {
+		if _, err := s.ReadAt(ctx, m, nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req, ok, err := s.PrefillRequest(ctx, "eklow/bolt")
+	if err != nil || !ok {
+		t.Fatalf("ok %v, err %v", ok, err)
+	}
+	if req.Model != "eklow/bolt" || req.ReasoningEffort != "high" || len(req.Messages) != 4 {
+		t.Fatalf("request = %+v", req)
+	}
+	send(t, s, "so?")
+	turn := decode(t, fake.Messages(1))
+	for i := 0; i < 3; i++ {
+		if turn[i].Role != req.Messages[i].Role || turn[i].Content != req.Messages[i].Content {
+			t.Fatalf("message %d: turn %+v, prefill %+v", i, turn[i], req.Messages[i])
+		}
+	}
+	last := req.Messages[3].Content
+	if req.Messages[3].Role != "user" || !strings.HasPrefix(turn[3].Content, last+"\n\n") {
+		t.Fatalf("the turn's user message %q does not start with the prefilled one %q", turn[3].Content, last)
+	}
+}
+
 // Reading never runs into a turn: it fails while one runs.
 func TestReadingFailsDuringATurn(t *testing.T) {
 	st := newStore(t)
