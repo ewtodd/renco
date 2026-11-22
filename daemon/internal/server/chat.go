@@ -550,6 +550,11 @@ func (s *Server) chatRunner(r *agent.Runner, stamp string, l *live) {
 	r.Tools = s.regChat
 	r.AsyncDelivery = false
 	r.Relay = func(ctx context.Context, args json.RawMessage) string { return s.relay(ctx, stamp, args) }
+	if s.chats != nil {
+		r.SendFile = func(ctx context.Context, text, name, mime string, data []byte) error {
+			return s.chats.state(stamp).sendFile(ctx, text, name, mime, data)
+		}
+	}
 	if !s.cfg.Gateway.SingleUser {
 		r.WallChat = stamp
 	}

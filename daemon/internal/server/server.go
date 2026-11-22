@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -206,6 +207,11 @@ func New(o Options) (*Server, error) {
 	mcpm := MCPManager(cfg, o.Home)
 	lspS := LSPService(cfg)
 	base := tools.Builtin()
+	if img, err := ImageTool(cfg, o.Home); err != nil {
+		log.Printf("images: %v; generate_image is off", err)
+	} else if img != nil {
+		base = append(base, img)
+	}
 	if mcpm != nil {
 		base = append(base, tools.MCPTools(mcpm.Names())...)
 	}
@@ -225,7 +231,7 @@ func New(o Options) (*Server, error) {
 	s.cron = s.newCron()
 	cronTool := tools.CronJob(o.Home)
 	s.regTask = tools.NewRegistry(append(base, subagent.Tool(subagent.Builtin(), true, s.spawnTask), cronTool)...)
-	s.regChat = s.reg.Only("Read", "Write", "Edit", "Glob", "Grep", "TodoWrite", "AskUserQuestion", "memory", "session_search", "WebSearch", "WebFetch").With(cronTool, tools.Reminder(), tools.RelayTool())
+	s.regChat = s.reg.Only("Read", "Write", "Edit", "Glob", "Grep", "TodoWrite", "AskUserQuestion", "memory", "session_search", "WebSearch", "WebFetch", "generate_image").With(cronTool, tools.Reminder(), tools.RelayTool())
 	var cronTools []string
 	for _, n := range s.reg.Names() {
 		if n != "AskUserQuestion" {
@@ -237,6 +243,7 @@ func New(o Options) (*Server, error) {
 	// the chat's limits, less AskUserQuestion (nobody is there), relay (it has no chat
 	// to relay from) and cronjob. With every tool, play's 7am check-in hunted
 	// through tool_search and the shell for a way to send its message itself.
+	// No generate_image either: a job has no chat to send the picture to.
 	s.regSignalCron = s.reg.Only("Read", "Write", "Edit", "Glob", "Grep", "TodoWrite", "memory", "session_search", "WebSearch", "WebFetch")
 	s.web = WebConfig(cfg, o.Home)
 	s.chats = s.newChatHub()

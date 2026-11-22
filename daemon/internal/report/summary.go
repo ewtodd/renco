@@ -47,6 +47,8 @@ func Summary(tool, args string) string {
 		out = s("url")
 	case "WebSearch":
 		out = s("query")
+	case "generate_image":
+		out = s("prompt")
 	case "TodoWrite", "todo":
 		if items, ok := a["todos"].([]any); ok {
 			out = itemCount(len(items))

@@ -87,6 +87,10 @@ type Env struct {
 	LSP *lsp.Service
 	// Relay answers the relay tool's actions for this chat (nil: unavailable).
 	Relay func(ctx context.Context, args json.RawMessage) string
+	// SendFile sends text with a file attached to this session's chat, in
+	// order with the chat's other messages, and returns once it has gone
+	// (nil outside a chat).
+	SendFile func(ctx context.Context, text, name, mime string, data []byte) error
 }
 
 // Tool is one builtin tool.

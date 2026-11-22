@@ -87,7 +87,10 @@ a `Read` of the file earlier in the session, and refuse a file that changed on
 disk since. `WebFetch` returns the page itself, with the prompt beside it;
 no model condenses it. soa's own tools keep their own shape: `memory`,
 `session_search`, `cronjob`, `reminder`, `relay`, `execute_code` and the MCP
-trio (`tool_search`, `tool_describe`, `tool_call`). Sessions from before the
+trio (`tool_search`, `tool_describe`, `tool_call`). With `[images] model`
+set, `generate_image` makes pictures through the provider's images API
+(`/v1/images/generations`): in a chat they arrive as attachments, elsewhere
+as PNG files under the home's `cache/images/`. Sessions from before the
 change keep their tool rows under the old names (`terminal`, `read_file`, …)
 in the terminal UI and in reports, and a model that calls an old name is told
 which tool replaced it.

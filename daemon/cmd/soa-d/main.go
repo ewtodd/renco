@@ -185,6 +185,11 @@ func newSetup(o options, source string, stderr io.Writer) (*setup, error) {
 	mcpm := server.MCPManager(cfg, home)
 	lspS := server.LSPService(cfg)
 	base := tools.Builtin()
+	if img, err := server.ImageTool(cfg, home); err != nil {
+		fmt.Fprintf(stderr, "soa-d: %v; generate_image is off\n", err)
+	} else if img != nil {
+		base = append(base, img)
+	}
 	if mcpm != nil {
 		base = append(base, tools.MCPTools(mcpm.Names())...)
 	}

@@ -11,7 +11,7 @@ import (
 // Every tool the registry can offer says what it does, and every parameter
 // in its schema says what it takes.
 func TestEveryToolAndParameterIsDescribed(t *testing.T) {
-	all := append(tools.Builtin(), tools.CronJob(t.TempDir()), tools.RelayTool())
+	all := append(tools.Builtin(), tools.CronJob(t.TempDir()), tools.RelayTool(), tools.GenerateImage(tools.ImageGen{}))
 	all = append(all, tools.MCPTools([]string{"srv"})...)
 	for _, tool := range all {
 		if n := tool.Schema().Function.Name; n == "memory" || n == "relay" {

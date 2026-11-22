@@ -364,6 +364,20 @@ counts in parentheses are play's history under the old names.
 - MCP tools behind deferred search (`tool_search` / `tool_describe` /
   `tool_call`), so MCP schemas never ride every request.
 - `Task` (subagents, section 9) and `relay` (chat sessions only, section 12).
+- `generate_image {prompt, size?, n?, seed?}` (owner, 2026-11-21;
+  `phases/14-images.md`), a service-gated tool: only an instance whose
+  `[images]` names a `model` (and optionally a `provider`, else `[model]
+  provider`) has it. It asks `<base_url>/images/generations` (OpenAI's
+  images API, which maitred routes by model) for 1 to 4 pictures, 256 to
+  2048 pixels a side, and saves each as PNG under
+  `<home>/cache/images/<session id>/`. In a chat each picture goes to the
+  chat as an attachment, in order with its messages, and the model is told it
+  is there; everywhere else the result gives the paths. A session whose model
+  takes images gets a copy of each (at most 1024 pixels a side, JPEG)
+  attached to the result. A failure is the server's own message, verbatim:
+  maitred's, when the image server is not loaded, names the llm-mode to ask
+  the admin for. Generation only: `/images/edits` is multipart, which maitred
+  does not route.
 
 ## 9. Subagents (opencode v1.19.5 model)
 
@@ -517,15 +531,15 @@ matches) and starts the same cooldown.
   son-of-anton work) and the date line.
 - The chat is relay-only on every instance: `relay`, `memory`,
   `session_search`, `AskUserQuestion`, `cronjob`, `reminder`, `TodoWrite`,
-  `WebSearch`, `WebFetch`, and `Read` / `Write` / `Edit` / `Glob` / `Grep`
-  confined to `notes/gateway/` and `[gateway] shared_folders`. No Bash, no
+  `WebSearch`, `WebFetch`, `generate_image` (with `[images]`, section 8), and
+  `Read` / `Write` / `Edit` / `Glob` / `Grep` confined to `notes/gateway/` and `[gateway] shared_folders`. No Bash, no
   execute_code, no MCP, no `Task`. A shared folder is read and written as the
   notes folder is, and fiona's block (and a Signal job's) names it where it names
   the notes folder as the limit (owner, 2026-11-20: `/srv/household` was meant
   for house and play alike, and the notes-only rule had cut both chats and
   house's workout jobs off from it). Recall does not index it.
-  Signal-bound cron gets the same set less `AskUserQuestion`, `relay`, `cronjob` and
-  `reminder`,
+  Signal-bound cron gets the same set less `AskUserQuestion`, `relay`, `cronjob`,
+  `reminder` and `generate_image` (no chat to send a picture to),
   runs in the notes folder whatever its workdir, and keeps the cron model, so
   it is not fiona (owner, 2026-11-08: before, it had every tool but clarify,
   and play's 7am check-in hunted through `tool_search` and the shell for a way

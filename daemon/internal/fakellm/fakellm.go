@@ -9,12 +9,19 @@ package fakellm
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -98,6 +105,11 @@ type Server struct {
 	rerankDelay  time.Duration                   // when set, /v1/rerank sleeps this long first
 	rerankScore  func(query, doc string) float64 // nil means RerankScore
 	rerankCalls  []RerankCall
+
+	imageStatus int    // when set, /v1/images/generations answers with this status
+	imageBody   string // and this body
+	imageFormat string // "jpeg" answers JPEG whatever was asked; "" PNG
+	imageCalls  []ImageCall
 }
 
 // New starts a fake that answers the given turns in order.
@@ -109,6 +121,7 @@ func New(t testing.TB, turns ...Turn) *Server {
 	s.mux.HandleFunc("/v1/models", s.handleModels)
 	s.mux.HandleFunc("/v1/embeddings", s.handleEmbeddings)
 	s.mux.HandleFunc("/v1/rerank", s.handleRerank)
+	s.mux.HandleFunc("/v1/images/generations", s.handleImages)
 	srv := httptest.NewServer(s.mux)
 	t.Cleanup(srv.Close)
 	s.URL = srv.URL + "/v1"
@@ -617,4 +630,106 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"model": req.Model, "results": results})
+}
+
+// ImageCall is one /v1/images/generations request as the fake received it:
+// its JSON body and its headers.
+type ImageCall struct {
+	Body   map[string]any
+	Header http.Header
+}
+
+// SetImageError makes /v1/images/generations answer status with body
+// (status 0 restores the pictures).
+func (s *Server) SetImageError(status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.imageStatus, s.imageBody = status, body
+}
+
+// SetImageFormat makes the fake answer "jpeg" pictures whatever the request
+// asked for ("" restores PNG): a server that ignores output_format.
+func (s *Server) SetImageFormat(format string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.imageFormat = format
+}
+
+// ImageCalls returns every images request so far.
+func (s *Server) ImageCalls() []ImageCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ImageCall, len(s.imageCalls))
+	copy(out, s.imageCalls)
+	return out
+}
+
+// handleImages answers in the shape of OpenAI's images API: n pictures
+// (default 1) of the requested size ("auto" or none: 64x64), each one solid
+// colour, as b64_json, with seed (the request's plus the picture's index,
+// else 7 plus it) and revised_prompt (the prompt as sent).
+func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
+	var req map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":{"message":"bad request"}}`, http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	status, body, format := s.imageStatus, s.imageBody, s.imageFormat
+	s.imageCalls = append(s.imageCalls, ImageCall{Body: req, Header: r.Header.Clone()})
+	s.mu.Unlock()
+	if status != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+		return
+	}
+	width, height := 64, 64
+	if size, _ := req["size"].(string); size != "" && size != "auto" {
+		ws, hs, _ := strings.Cut(size, "x")
+		width, _ = strconv.Atoi(ws)
+		height, _ = strconv.Atoi(hs)
+	}
+	if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+		http.Error(w, `{"error":{"message":"bad size"}}`, http.StatusBadRequest)
+		return
+	}
+	n := 1
+	if v, ok := req["n"].(float64); ok {
+		n = int(v)
+	}
+	seed := int64(7)
+	if v, ok := req["seed"].(float64); ok {
+		seed = int64(v)
+	}
+	prompt, _ := req["prompt"].(string)
+	data := make([]map[string]any, 0, n)
+	for i := range n {
+		img := image.NewRGBA(image.Rect(0, 0, width, height))
+		c := color.RGBA{R: uint8(40 * (i + 1)), G: 120, B: 200, A: 255}
+		for y := range height {
+			for x := range width {
+				img.SetRGBA(x, y, c)
+			}
+		}
+		var buf bytes.Buffer
+		var err error
+		if format == "jpeg" {
+			err = jpeg.Encode(&buf, img, nil)
+		} else {
+			err = png.Encode(&buf, img)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		data = append(data, map[string]any{
+			"b64_json":       base64.StdEncoding.EncodeToString(buf.Bytes()),
+			"seed":           seed + int64(i),
+			"revised_prompt": prompt,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"created": time.Now().Unix(), "data": data,
+		"usage": map[string]any{"images": n}})
 }

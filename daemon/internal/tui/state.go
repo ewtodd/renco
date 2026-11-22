@@ -148,7 +148,7 @@ func toolSummary(name, arguments string) string {
 	key := map[string]string{
 		"Bash": "command", "Read": "file_path", "Write": "file_path", "Edit": "file_path",
 		"Glob": "pattern", "Grep": "pattern", "BashOutput": "bash_id", "WebFetch": "url", "WebSearch": "query",
-		"terminal": "command", "read_file": "path", "write_file": "path", "patch": "path",
+		"generate_image": "prompt", "terminal": "command", "read_file": "path", "write_file": "path", "patch": "path",
 		"search_files": "pattern", "clarify": "question",
 	}[name]
 	text := ""

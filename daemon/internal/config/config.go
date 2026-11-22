@@ -141,6 +141,11 @@ type Config struct {
 		// the parent's model is inherited; "" inherits the parent.
 		Model string `toml:"model"`
 	} `toml:"delegation"`
+	// Images configures generate_image (see ImageEndpoint); no model, no tool.
+	Images struct {
+		Model    string `toml:"model"`
+		Provider string `toml:"provider"` // a [custom_providers] name; "" is [model] provider
+	} `toml:"images"`
 	Terminal struct {
 		Cwd string `toml:"cwd"`
 		// HomeMode "cwd": commands get HOME = Cwd, so ~ is the instance's
@@ -296,6 +301,34 @@ func (c *Config) Endpoint(model string) (Endpoint, error) {
 		ep.ReasoningEffort = ClampEffort(ep.ReasoningEffort, route.ReasoningEfforts)
 	}
 	return ep, nil
+}
+
+// ImageEndpoint resolves [images]: its model, served by its provider ([model]
+// provider when it names none), with that provider's base URL and key. ok is
+// false, with no error, when no model is set. A provider that is not
+// configured, or has no base_url, is an error.
+func (c *Config) ImageEndpoint() (ep Endpoint, ok bool, err error) {
+	model := strings.TrimSpace(c.Images.Model)
+	if model == "" {
+		return Endpoint{}, false, nil
+	}
+	name := strings.TrimSpace(c.Images.Provider)
+	if name == "" {
+		name = c.Model.Provider
+	}
+	prov, found := c.CustomProviders[name]
+	if !found {
+		return Endpoint{}, false, fmt.Errorf(
+			"[images] provider %q is not configured: no [custom_providers.%s] in config.toml", name, name)
+	}
+	if strings.TrimSpace(prov.BaseURL) == "" {
+		return Endpoint{}, false, fmt.Errorf("[images] provider %q has no base_url", name)
+	}
+	ep = Endpoint{BaseURL: strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/"), Model: model}
+	if prov.KeyEnv != "" {
+		ep.APIKey = c.envKey(prov.KeyEnv)
+	}
+	return ep, true, nil
 }
 
 // resolveEffort picks the first source that declares a level:

@@ -149,6 +149,8 @@ type Runner struct {
 	LSP *lsp.Service
 	// Relay answers the relay tool (tools.Env.Relay).
 	Relay func(ctx context.Context, args json.RawMessage) string
+	// SendFile sends a file to the session's chat (tools.Env.SendFile).
+	SendFile func(ctx context.Context, text, name, mime string, data []byte) error
 	// Owner stamps the sessions NewSession creates with the chat that started them.
 	Owner string
 	// Scope and Chat stamp the sessions NewSession creates ("" Scope is common).
@@ -808,7 +810,7 @@ func (s *Session) runToolCalls(ctx context.Context, stopped func() bool, calls [
 		Vision: vision,
 		Memory: s.runner.Memory, MemoryScope: s.runner.MemoryScope, MemoryApproval: s.runner.MemoryApproval,
 		Store: s.runner.Store, SessionID: s.id, SearchMessages: s.runner.SearchMessages, Rerank: s.runner.Rerank, SessionState: s.runner.SessionState, WallChat: s.runner.WallChat, Web: s.runner.Web, MCP: s.runner.MCP,
-		LSP: s.runner.LSP, NoScripts: s.runner.NoScripts, Cron: s.runner.Cron, Relay: s.runner.Relay}
+		LSP: s.runner.LSP, NoScripts: s.runner.NoScripts, Cron: s.runner.Cron, Relay: s.runner.Relay, SendFile: s.runner.SendFile}
 	var emitMu sync.Mutex
 	emit := func(e Event) {
 		emitMu.Lock()
