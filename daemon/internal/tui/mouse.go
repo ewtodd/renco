@@ -172,6 +172,12 @@ func (m *model) click(p *cell) {
 	}
 	ref := m.lay.refs[p.y]
 	b := ref.b
+	if b != nil && b.kind == bkAssistant && ref.code > 0 && ref.code <= len(b.cspan) {
+		md := codeModal(b.cspan[ref.code-1].text, len(b.cspan), ref.code)
+		md.readOnly = m.o.View
+		m.modals = append(m.modals, md)
+		return
+	}
 	switch {
 	case b == nil:
 	case b.kind == bkReasoning && ref.line == 0:
@@ -186,7 +192,12 @@ func (m *model) click(p *cell) {
 // copySelection copies the selected text to the terminal (OSC 52) and notes
 // it on the status line for a moment. Nothing but blanks copies nothing.
 func (m *model) copySelection() tea.Cmd {
-	text := m.selText()
+	return m.copyText(m.selText())
+}
+
+// copyText is the copy path for a drag selection and for the code viewer:
+// OSC 52 to the terminal, plus the status note for a moment.
+func (m *model) copyText(text string) tea.Cmd {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}

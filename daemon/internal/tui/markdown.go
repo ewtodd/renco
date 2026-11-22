@@ -17,8 +17,7 @@ import (
 // feed's renderer, in the project's plain aesthetic. Rows are not padded to
 // the width.
 func Markdown(src string, width int) []string {
-	rows, _, _ := markdownRows(markdownTheme(), src, width)
-	return rows
+	return markdownRows(markdownTheme(), src, width).rows
 }
 
 var mdParser = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Linkify)).Parser()
@@ -44,6 +43,20 @@ type mdr struct {
 	src   []byte
 	lines []string // the source's lines, for tables
 	w     int      // the feed width
+	spans []codeSpan
+}
+
+// codeSpan is one code block's text, tabs expanded as in the feed, for the
+// click-to-copy viewer. It carries no rail and no feed margin.
+type codeSpan struct{ text string }
+
+// mdRows is a markdown drawing and the per-row source behind it. src is a cut
+// row's whole line and off the screen columns before it; code is the 1-based
+// index of the code block a row belongs to, 0 outside one.
+type mdRows struct {
+	rows, srcs []string
+	offs, code []int
+	spans      []codeSpan
 }
 
 // layout is where a block's rows go: top level rows carry the 3-column pad
@@ -54,17 +67,17 @@ type layout struct {
 	avail int
 }
 
-// markdownRows draws the block at width. The second result is the uncut
-// source of each row, row for row: where a full-width row is cut to fit, its
-// row holds the whole original line (without its rail) so a selection can
-// copy it; "" where the row is drawn whole. The third result is the screen
-// columns before that source starts (the feed's margin and the rail), 0
-// where there is no source.
-func markdownRows(th *theme, src string, width int) (rows, srcs []string, offs []int) {
+// markdownRows draws the block at width, with the uncut source behind each
+// row: where a full-width row is cut to fit, its src holds the whole original
+// line (without its rail) so a selection can copy it, and off is the screen
+// column where that source starts. code names the block's code span, if any.
+func markdownRows(th *theme, src string, width int) mdRows {
 	b := []byte(src)
 	doc := mdParser.Parse(text.NewReader(b))
 	m := &mdr{th: th, src: b, lines: strings.Split(src, "\n"), w: width}
-	return m.blocks(doc, layout{true, max(width-6, 1)})
+	out := m.blocks(doc, layout{true, max(width-6, 1)})
+	out.spans = m.spans
+	return out
 }
 
 func (m *mdr) pad(l layout) string {
@@ -82,13 +95,13 @@ func paragraphLike(n ast.Node) bool {
 	return false
 }
 
-func (m *mdr) blocks(parent ast.Node, l layout) ([]string, []string, []int) {
-	var out, srcs []string
-	var offs []int
-	add := func(row, src string, off int) {
-		out = append(out, row)
-		srcs = append(srcs, src)
-		offs = append(offs, off)
+func (m *mdr) blocks(parent ast.Node, l layout) mdRows {
+	var out mdRows
+	add := func(row, src string, off, code int) {
+		out.rows = append(out.rows, row)
+		out.srcs = append(out.srcs, src)
+		out.offs = append(out.offs, off)
+		out.code = append(out.code, code)
 	}
 	pad := m.pad(l)
 	// code, rules and HTML run from column 0 at the top level and are cropped.
@@ -99,37 +112,46 @@ func (m *mdr) blocks(parent ast.Node, l layout) ([]string, []string, []int) {
 		return l.avail
 	}
 	for c := parent.FirstChild(); c != nil; c = c.NextSibling() {
-		if !l.top && len(out) > 0 && paragraphLike(c) && paragraphLike(c.PreviousSibling()) {
-			add("", "", 0) // parts of a list item or a quote are a blank row apart
+		if !l.top && len(out.rows) > 0 && paragraphLike(c) && paragraphLike(c.PreviousSibling()) {
+			add("", "", 0, 0) // parts of a list item or a quote are a blank row apart
 		}
 		switch v := c.(type) {
 		case *ast.Heading:
 			runs := m.inline(v, 0)
 			for _, row := range wrapRuns(runs, l.avail) {
-				add(pad+m.renderRuns(row, v.Level <= 2, true), "", 0)
+				add(pad+m.renderRuns(row, v.Level <= 2, true), "", 0, 0)
 			}
 		case *ast.Paragraph, *ast.TextBlock:
 			for _, row := range wrapRuns(m.inline(v, 0), l.avail) {
-				add(pad+m.renderRuns(row, false, false), "", 0)
+				add(pad+m.renderRuns(row, false, false), "", 0, 0)
 			}
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
-			for _, line := range m.codeLines(v) {
-				m.wideRow(add, m.th.mut, "▎", strings.ReplaceAll(line, "\t", "    "), wide()-m.codeMargin(l))
+			id := len(m.spans) + 1
+			lines := m.codeLines(v)
+			for i, line := range lines {
+				lines[i] = strings.ReplaceAll(line, "\t", "    ")
+			}
+			m.spans = append(m.spans, codeSpan{strings.Join(lines, "\n")})
+			for _, line := range lines {
+				m.wideRow(add, m.th.mut, "▎", line, wide()-m.codeMargin(l), id)
 			}
 		case *extast.Table:
 			for _, line := range m.table(v, l) {
-				add(pad+m.th.plain.Render(cut(line, l.avail)), "", 0)
+				add(pad+m.th.plain.Render(cut(line, l.avail)), "", 0, 0)
 			}
 		case *ast.List:
-			ls, ss, os := m.list(v, l)
-			out, srcs, offs = append(out, ls...), append(srcs, ss...), append(offs, os...)
+			sub := m.list(v, l)
+			out.rows = append(out.rows, sub.rows...)
+			out.srcs = append(out.srcs, sub.srcs...)
+			out.offs = append(out.offs, sub.offs...)
+			out.code = append(out.code, sub.code...)
 		case *ast.Blockquote:
-			ls, ss, os := m.blocks(v, layout{false, max(l.avail-2, 1)})
-			for i, row := range ls {
-				add(pad+m.th.think.Render("▎")+row, ss[i], os[i]+textWidth(pad)+1)
+			sub := m.blocks(v, layout{false, max(l.avail-2, 1)})
+			for i, row := range sub.rows {
+				add(pad+m.th.think.Render("▎")+row, sub.srcs[i], sub.offs[i]+textWidth(pad)+1, sub.code[i])
 			}
 		case *ast.ThematicBreak:
-			add(m.th.mut.Render(strings.Repeat("─", wide())), "", 0)
+			add(m.th.mut.Render(strings.Repeat("─", wide())), "", 0, 0)
 		case *ast.HTMLBlock:
 			var html strings.Builder
 			for i := 0; i < v.Lines().Len(); i++ {
@@ -140,23 +162,24 @@ func (m *mdr) blocks(parent ast.Node, l layout) ([]string, []string, []int) {
 				html.Write(v.ClosureLine.Value(m.src))
 			}
 			for _, line := range strings.Split(strings.TrimRight(html.String(), "\n"), "\n") {
-				m.wideRow(add, m.th.plain, "", strings.ReplaceAll(line, "\t", "    "), wide()-m.codeMargin(l))
+				m.wideRow(add, m.th.plain, "", strings.ReplaceAll(line, "\t", "    "), wide()-m.codeMargin(l), 0)
 			}
 		}
 	}
-	return out, srcs, offs
+	return out
 }
 
 // wideRow draws a full-width row (code, HTML): cut to limit columns when it
 // is wider, with an ellipsis where the cut is. A cut row carries its uncut
-// line for the selection's copy, which drops the rail.
-func (m *mdr) wideRow(add func(row, src string, off int), st lipgloss.Style, rail, line string, limit int) {
+// line for the selection's copy, which drops the rail. A code row also carries
+// its span's id, for the click-to-copy viewer.
+func (m *mdr) wideRow(add func(row, src string, off, code int), st lipgloss.Style, rail, line string, limit, code int) {
 	off := textWidth(margin) + textWidth(rail)
 	if textWidth(rail+line) > limit {
-		add(st.Render(rail+ellipsize(line, max(limit-textWidth(rail), 1))), line, off)
+		add(st.Render(rail+ellipsize(line, max(limit-textWidth(rail), 1))), line, off, code)
 		return
 	}
-	add(st.Render(rail+line), "", 0)
+	add(st.Render(rail+line), "", 0, code)
 }
 
 // codeMargin is the columns a full-width row leaves free at the right.
@@ -177,9 +200,8 @@ func (m *mdr) codeLines(n ast.Node) []string {
 	return strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
 }
 
-func (m *mdr) list(v *ast.List, l layout) ([]string, []string, []int) {
-	var out, srcs []string
-	var offs []int
+func (m *mdr) list(v *ast.List, l layout) mdRows {
+	var out mdRows
 	pad := m.pad(l)
 	n := 1
 	if v.IsOrdered() {
@@ -192,21 +214,22 @@ func (m *mdr) list(v *ast.List, l layout) ([]string, []string, []int) {
 			n++
 		}
 		hang := textWidth(marker)
-		rows, isrcs, io := m.blocks(item, layout{false, max(l.avail-hang, 1)})
-		if len(rows) == 0 {
-			rows, isrcs, io = []string{""}, []string{""}, []int{0}
+		sub := m.blocks(item, layout{false, max(l.avail-hang, 1)})
+		if len(sub.rows) == 0 {
+			sub = mdRows{rows: []string{""}, srcs: []string{""}, offs: []int{0}, code: []int{0}}
 		}
-		for k, row := range rows {
+		for k, row := range sub.rows {
 			lead := strings.Repeat(" ", hang)
 			if k == 0 {
 				lead = m.th.think.Render(marker)
 			}
-			out = append(out, pad+lead+row)
-			srcs = append(srcs, isrcs[k])
-			offs = append(offs, io[k]+textWidth(pad)+hang)
+			out.rows = append(out.rows, pad+lead+row)
+			out.srcs = append(out.srcs, sub.srcs[k])
+			out.offs = append(out.offs, sub.offs[k]+textWidth(pad)+hang)
+			out.code = append(out.code, sub.code[k])
 		}
 	}
-	return out, srcs, offs
+	return out
 }
 
 // table is the rows of a table, realigned. Top-level tables are realigned from

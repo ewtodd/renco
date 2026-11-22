@@ -163,6 +163,15 @@ func (m *model) viewKey(k tea.KeyMsg) tea.Cmd {
 	case "ctrl+c", "ctrl+q":
 		return m.quit(false)
 	}
+	// A code viewer is useful to a read-only viewer too: scroll it, copy it,
+	// and esc hides it without touching the session.
+	if len(m.modals) > 0 && m.modals[0].code {
+		if s == "esc" {
+			m.modals = m.modals[1:]
+			return nil
+		}
+		return m.codeKey(m.modals[0], k)
+	}
 	if p := m.picker; p != nil {
 		if s == "ctrl+p" && p.palette {
 			m.picker = nil

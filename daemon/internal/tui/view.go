@@ -493,7 +493,7 @@ func (m *model) overlay(lines []string, cw int) {
 	var box []string
 	switch {
 	case len(m.modals) > 0:
-		box = m.modals[0].view(cw, m.th)
+		box = m.modals[0].view(cw, m.h, m.th)
 	case m.picker != nil:
 		box = m.picker.view(cw, m.h, m.th)
 	}

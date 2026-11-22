@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -24,7 +25,7 @@ type modal struct {
 	reasons        []string
 	choices        []choice
 
-	// question
+	// question, and the code viewer's caption
 	text     string
 	header   string   // its short label, "" for none
 	of       string   // "2 of 3" when it is one of several, else ""
@@ -35,6 +36,14 @@ type modal struct {
 	typing   bool // typing an answer (Other, or no choices)
 	input    string
 	hasOther bool
+
+	// code viewer: the whole uncut block, where it is scrolled to, and the
+	// note shown once it has been copied
+	code     bool
+	codeText string
+	codeX    int
+	codeY    int
+	copied   string
 
 	sel int
 }
@@ -107,6 +116,16 @@ func newModal(kind string, p map[string]any) *modal {
 	return md
 }
 
+// codeModal shows a whole code span, including what the feed cuts off. The
+// count is the number of spans in the message, so a second block is labelled.
+func codeModal(text string, n, i int) *modal {
+	md := &modal{code: true, id: "code", codeText: text}
+	if n > 1 {
+		md.of = fmt.Sprintf("%d of %d", i, n)
+	}
+	return md
+}
+
 // quitModal asks what becomes of the running turn. Staying comes first, so a
 // stray enter never decides for the user.
 func quitModal() *modal {
@@ -140,6 +159,9 @@ func (m *model) closeModal(id string) {
 // modalKey sends keys to the oldest open modal.
 func (m *model) modalKey(k tea.KeyMsg) tea.Cmd {
 	md := m.modals[0]
+	if md.code {
+		return m.codeKey(md, k)
+	}
 	if md.question {
 		return m.questionKey(md, k)
 	}
@@ -162,6 +184,78 @@ func (m *model) modalKey(k tea.KeyMsg) tea.Cmd {
 			}
 		}
 	}
+	return nil
+}
+
+// codeRoom is the viewer's inner width and how many code rows it shows. The
+// rest of the screen height is left for the border, caption, hint and note.
+func (md *modal) codeRoom(w, h int) (inner, rows int) {
+	return max(min(76, w)-4, 1), min(16, max(h-8, 1))
+}
+
+// codeScroll clamps a viewer position to what the block and window hold.
+func codeScroll(lines []string, inner, rows, x, y int) (int, int) {
+	widest := 0
+	for _, l := range lines {
+		widest = max(widest, textWidth(clean(l)))
+	}
+	return min(max(x, 0), max(widest-inner+1, 0)), min(max(y, 0), max(len(lines)-rows, 0))
+}
+
+// codeWindow is the visible span of one code line, with a marker at any edge
+// the viewer has scrolled past.
+func codeWindow(s string, x, w int) string {
+	width := textWidth(s)
+	if width <= w {
+		return s
+	}
+	x, _ = codeScroll([]string{s}, w, 1, x, 0)
+	lead, tail := x > 0, x+w < width
+	avail := w
+	if lead {
+		avail--
+	}
+	if tail {
+		avail--
+	}
+	out := cutRange(s, x, x+max(avail, 0))
+	if lead {
+		out = "…" + out
+	}
+	if tail {
+		out += "…"
+	}
+	return out
+}
+
+// codeKey scrolls the code viewer and copies its whole block. The viewer is
+// read-only with respect to the session: esc only closes it.
+func (m *model) codeKey(md *modal, k tea.KeyMsg) tea.Cmd {
+	lines := strings.Split(md.codeText, "\n")
+	inner, rows := md.codeRoom(m.contentWidth(), m.h)
+	md.codeX, md.codeY = codeScroll(lines, inner, rows, md.codeX, md.codeY)
+	switch k.String() {
+	case "esc":
+		m.closeModal(md.id)
+	case "enter", "c":
+		md.copied = fmt.Sprintf("copied %d chars · esc closes", utf8.RuneCountInString(strings.TrimSpace(md.codeText)))
+		return m.copyText(md.codeText)
+	case "left":
+		md.codeX -= 4
+	case "right":
+		md.codeX += 4
+	case "home":
+		md.codeX, md.codeY = 0, 0
+	case "up":
+		md.codeY--
+	case "down":
+		md.codeY++
+	case "pgup":
+		md.codeY -= rows
+	case "pgdown":
+		md.codeY += rows
+	}
+	md.codeX, md.codeY = codeScroll(lines, inner, rows, md.codeX, md.codeY)
 	return nil
 }
 
@@ -276,8 +370,8 @@ func (m *model) pickOption(md *modal, i, other int) tea.Cmd {
 	return m.answerQuestion(md, []string{md.options[i]})
 }
 
-// view draws the modal as a bordered box no wider than w.
-func (md *modal) view(w int, th *theme) []string {
+// view draws the modal as a bordered box no wider than w and no taller than h.
+func (md *modal) view(w, h int, th *theme) []string {
 	bw := min(76, w)
 	inner := max(bw-4, 1)
 	border := th.acc
@@ -306,7 +400,26 @@ func (md *modal) view(w int, th *theme) []string {
 			}
 		}
 	}
-	if md.question {
+	if md.code {
+		title := "Code block"
+		if md.of != "" {
+			title += " (" + md.of + ")"
+		}
+		add(th.bld.Render(title))
+		add("")
+		lines := strings.Split(md.codeText, "\n")
+		inner, rows := md.codeRoom(w, h)
+		x, y := codeScroll(lines, inner, rows, md.codeX, md.codeY)
+		for _, l := range lines[y:min(y+rows, len(lines))] {
+			add(th.plain.Render(codeWindow(clean(l), x, inner)))
+		}
+		add("")
+		hint := "↑↓ lines · ←→ scroll · enter or c copy · esc close"
+		add(th.mut.Render(ellipsize(hint, inner)))
+		if md.copied != "" {
+			add(th.acc.Render(ellipsize(md.copied, inner)))
+		}
+	} else if md.question {
 		title := "Son of Anton has a question"
 		if md.of != "" {
 			title += " (" + md.of + ")"

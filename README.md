@@ -67,7 +67,9 @@ transcript, a sidebar on wide screens (`ctrl+b`), the prompt below.
   instance's model is told `<model> is not being served; asking son-of-anton`
   instead). Naming an unloaded model with
   `/model <name>` still works. A tool row folds to one line; click it (or
-  `ctrl+t`) to see its output. The sidebar keeps the session's todo checklist.
+  `ctrl+t`) to see its output. Clicking a code block opens the whole command in
+  a card: arrows scroll it, `enter` or `c` copies it all. The sidebar keeps the
+  session's todo checklist.
 - A message typed during a turn queues in the daemon, survives a restart and
   goes in as soon as the running tools end, or when the model answers with no
   more tool calls. `/sendnow` sends it sooner, cutting off a reply in progress

@@ -75,15 +75,22 @@ real terminal the program takes mouse cell motion (Bubble Tea's
   the call's output, wrapped and indented 4 in the muted colour, from the
   call's stored result (`tool.end`'s `result`, or the stored tool row's
   content in history). A second click folds it back to one line.
-  `ctrl+t` expands or folds the most recent finished tool row. Elsewhere a
-  click does nothing.
+  `ctrl+t` expands or folds the most recent finished tool row. A click on an
+  assistant code row opens a code-viewer card with the whole fenced block:
+  tabs expanded, no `▎` rail, no feed margin, and nothing hidden by the cut.
+  `↑↓` move between lines, `←→` scroll long ones, `home` goes back to the top
+  left, `enter` or `c` copies the whole block via OSC 52, and `esc` closes it.
+  The card caps at 16 code rows and scrolls a taller block; it never answers a
+  question or an approval. Elsewhere a click does nothing.
 - A drag over the feed selects from the press cell to the release cell
   (rows in between whole, the last cell excluded), drawn in reverse video;
   on release the selected text, each row's trailing spaces trimmed and rows
   joined with `\n`, is copied: OSC 52 to the terminal, and `Copied`. A
   selection with no non-blank text copies nothing. The status line's right
   side shows `copied <N> chars` for 1.5s. The selection clears on the next
-  key or click.
+  key or click. A row cut to the screen width ends in `…`; selecting to its
+  end copies the whole uncut line from the source carried through the layout,
+  not the truncated drawing.
 - The wheel scrolls the feed under the pointer 3 rows a notch; scrolling
   back to the bottom follows again (9a's rule).
 
