@@ -288,16 +288,22 @@ func (md *modal) view(w int, th *theme) []string {
 		if md.readOnly {
 			sel = -1 // nothing is picked here
 		}
-		label := fmt.Sprintf("%s%d. %s", mark, i+1, text)
-		line := label
-		if desc != "" {
-			line += "  " + desc
-		}
-		line = ellipsize(line, inner)
+		line := ellipsize(fmt.Sprintf("%s%d. %s", mark, i+1, text), inner)
 		if i == sel {
 			add(th.bld.Render(th.acc.Render(line)))
 		} else {
 			add(line)
+		}
+		// The description has its own rows under the label, so it reads in
+		// full at any width instead of being cut off the line.
+		if desc != "" {
+			for _, l := range wrapText(clean(desc), max(inner-4, 1)) {
+				if i == sel {
+					add("    " + th.bld.Render(th.acc.Render(l)))
+				} else {
+					add("    " + l)
+				}
+			}
 		}
 	}
 	if md.question {

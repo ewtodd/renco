@@ -225,10 +225,10 @@ func TestAModalDimCoversTheWholeFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := open(t, d, tui.Options{Background: "#1e1e2e"})
-	a.Resize(100, 60)
+	a.Resize(100, 70) // the dialog's description rows leave room above it
 	send(a, "make it writable")
 	s := waitScreen(t, a, "The agent asks to run a command", "Allow once", "the earlier answer stays")
-	checkFrame(t, s, 100, 60)
+	checkFrame(t, s, 100, 70)
 	// Textual's modal screen is `$background 60%`: everything behind the dialog
 	// is dimmed, and the dialog is a card on `$panel`. The card is the dialog's
 	// own width, with dim columns on either side.

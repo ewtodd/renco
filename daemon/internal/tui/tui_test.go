@@ -358,9 +358,10 @@ func TestAQuestionIsAnsweredFromTheModal(t *testing.T) {
 	d := newDaemon(t, fake)
 	a := open(t, d, tui.Options{})
 	send(a, "ice cream")
-	waitScreen(t, a, "Son of Anton has a question (1 of 2)", "Flavour", "Which flavour?", "vanilla  plain and sweet", "chocolate  dark", "Other…")
+	// Each choice's description sits under its label, in full.
+	waitScreen(t, a, "Son of Anton has a question (1 of 2)", "Flavour", "Which flavour?", "1. vanilla", "plain and sweet", "2. chocolate", "dark", "Other…")
 	a.Press("down", "enter")
-	waitScreen(t, a, "Son of Anton has a question (2 of 2)", "Toppings", "[ ] 1. nuts  crunchy", "space toggle")
+	waitScreen(t, a, "Son of Anton has a question (2 of 2)", "Toppings", "[ ] 1. nuts", "crunchy", "space toggle")
 	a.Press("1", "3")
 	waitScreen(t, a, "[x] 1. nuts", "[x] 3. sauce")
 	a.Press("enter")
