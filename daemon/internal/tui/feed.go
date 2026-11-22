@@ -49,6 +49,8 @@ type block struct {
 	cw    int
 	cver  int
 	cache []string
+	csrc  []string // assistant rows: the uncut source of a cut row, row for row
+	coff  []int    // assistant rows: the columns before that source, row for row
 }
 
 const maxNoteLines = 100
@@ -138,10 +140,14 @@ func (f *feed) count(w int, th *theme, now time.Time, spin int) int {
 }
 
 // rowRef says which block, and which of its lines, a drawn row shows; b is
-// nil for the blank row between blocks.
+// nil for the blank row between blocks. src is the row's uncut source when
+// the row is a cut of it (a wide code line): the selection copies from src,
+// and off is the columns before src starts on the screen (margin and rail).
 type rowRef struct {
 	b    *block
 	line int
+	src  string
+	off  int
 }
 
 // window returns rows rows of the feed starting at row top, each already
@@ -151,10 +157,10 @@ func (f *feed) window(w int, th *theme, now time.Time, spin, top, rows int) ([]s
 	refs := make([]rowRef, 0, rows)
 	pos := 0
 	var prev *block
-	emit := func(l string, b *block, line int) {
+	emit := func(l string, b *block, line int, src string, off int) {
 		if pos >= top && len(out) < rows {
 			out = append(out, l)
-			refs = append(refs, rowRef{b, line})
+			refs = append(refs, rowRef{b, line, src, off})
 		}
 		pos++
 	}
@@ -163,14 +169,19 @@ func (f *feed) window(w int, th *theme, now time.Time, spin, top, rows int) ([]s
 			break
 		}
 		if gapBefore(prev, b) {
-			emit("", nil, 0)
+			emit("", nil, 0, "", 0)
 		}
 		ls := b.lines(w, th, now, spin)
+		srcs, offs := b.csrc, b.coff
 		if pos+len(ls) <= top { // wholly above the window
 			pos += len(ls)
 		} else {
 			for i, l := range ls {
-				emit(l, b, i)
+				src, off := "", 0
+				if i < len(srcs) {
+					src, off = srcs[i], offs[i]
+				}
+				emit(l, b, i, src, off)
 			}
 		}
 		prev = b
@@ -205,7 +216,7 @@ func (b *block) lines(w int, th *theme, now time.Time, spin int) []string {
 	case bkUser:
 		ls = b.drawUser(w, th)
 	case bkAssistant:
-		ls = markdownRows(th, strings.TrimRight(strings.TrimLeft(b.shown, "\n"), " \n"), w)
+		ls, b.csrc, b.coff = markdownRows(th, strings.TrimRight(strings.TrimLeft(b.shown, "\n"), " \n"), w)
 	case bkReasoning:
 		ls = b.drawReasoning(w, th)
 	case bkTool:

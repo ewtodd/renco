@@ -73,6 +73,29 @@ func ellipsize(s string, w int) string {
 	return cut(s, w-1) + "…"
 }
 
+// cutRange is the columns [a, b) of s, clamped to what is there.
+func cutRange(s string, a, b int) string {
+	if b <= a {
+		return ""
+	}
+	n, st, en := 0, -1, len(s)
+	for i, r := range s {
+		rw := runeWidth(r)
+		if st < 0 && n+rw > a {
+			st = i
+		}
+		if n+rw > b {
+			en = i
+			break
+		}
+		n += rw
+	}
+	if st < 0 {
+		return ""
+	}
+	return s[st:en]
+}
+
 // wrapText wraps plain text to w columns: words move to the next row, a word
 // wider than a row is split, and the text's own line breaks stay.
 func wrapText(s string, w int) []string {

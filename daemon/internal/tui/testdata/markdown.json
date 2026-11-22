@@ -52,7 +52,7 @@
   "40": [
    "   Run this:",
    "▎nix build .#soa-d",
-   "▎go test ./internal/tui/ -run TestATu",
+   "▎go test ./internal/tui/ -run TestAT…",
    "   Then check."
   ]
  },

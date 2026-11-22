@@ -178,8 +178,11 @@ func waitGone(t *testing.T, a *tui.App, gone string) string {
 	}
 }
 
-// idle waits for the idle status line.
-func idle(t *testing.T, a *tui.App) string { t.Helper(); return waitScreen(t, a, "/help commands") }
+// idle waits for the idle status line, and anything else wanted.
+func idle(t *testing.T, a *tui.App, wants ...string) string {
+	t.Helper()
+	return waitScreen(t, a, append([]string{"/help commands"}, wants...)...)
+}
 
 // hasLine reports whether some line, trimmed, is exactly want.
 func hasLine(screen, want string) bool {

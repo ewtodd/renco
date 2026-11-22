@@ -61,7 +61,8 @@ func (m *model) selected(l string, line int) string {
 }
 
 // selText is the selected text: each row's trailing spaces trimmed, rows
-// joined with newlines.
+// joined with newlines. A cut full-width row (a wide code line) gives its
+// whole original, not the part on the screen.
 func (m *model) selText() string {
 	s := m.sel
 	if s == nil {
@@ -70,14 +71,25 @@ func (m *model) selText() string {
 	now := time.Now()
 	var rows []string
 	for line := s.l0; line <= s.l1; line++ {
-		ls, _ := m.feed.window(m.contentWidth(), m.th, now, m.spin, line, 1)
+		ls, refs := m.feed.window(m.contentWidth(), m.th, now, m.spin, line, 1)
 		full := margin
 		if len(ls) > 0 {
 			full += stripANSI(ls[0])
 		}
 		a, b := s.cols(line, m.room())
-		text := ""
-		if b > a {
+		var text string
+		if len(refs) > 0 && refs[0].src != "" {
+			// The row's visible part is its original's prefix, so the
+			// selection maps onto the original straight, past the margin and
+			// the rail; a selection that reaches the row's end takes the
+			// whole line.
+			src, off := refs[0].src, refs[0].off
+			e := b - off
+			if b >= textWidth(full) {
+				e = textWidth(src)
+			}
+			text = cutRange(src, a-off, e)
+		} else if b > a {
 			text = ansi.Cut(full, a, b)
 		}
 		rows = append(rows, strings.TrimRight(text, " "))

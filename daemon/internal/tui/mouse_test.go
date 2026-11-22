@@ -112,6 +112,35 @@ func TestADragCopiesTheSelection(t *testing.T) {
 	}
 }
 
+// A code line wider than the feed is drawn with an ellipsis, and selecting it
+// to the end of the row copies the whole original — rail-free, uncut — not the
+// part on the screen.
+func TestASelectionOfACutCodeLineCopiesTheWholeLine(t *testing.T) {
+	long := "nix build .#soa-d --override-input nixpkgs url:github:NixOS/nixpkgs/nixos-25.05 " + strings.Repeat("--opt x ", 8)
+	fake := fakellm.New(t, fakellm.Turn{Content: "Run this:\n\n```\n" + long + "\n```"})
+	d := newDaemon(t, fake)
+	a := open(t, d, tui.Options{})
+	send(a, "the command")
+	s := idle(t, a, "Run this:")
+	row, _ := rowOf(s, "▎nix build")
+	if row < 0 {
+		t.Fatalf("the code line is not on the screen:\n%s", s)
+	}
+	if !strings.Contains(lineWith(s, "▎nix build"), "…") || strings.Contains(s, long) {
+		t.Fatalf("the cut code line has no ellipsis, or the whole line is drawn:\n%s", s)
+	}
+	a.Drag(0, row, 99, row)
+	want := strings.TrimRight(long, " ") // a row's trailing spaces are not copied
+	if got := a.Copied(); got != want {
+		t.Fatalf("copied %q, want the whole uncut line", got)
+	}
+	// A partial selection of the same row copies that part, no more.
+	a.Drag(3, row, 12, row)
+	if got := a.Copied(); got != "nix build" {
+		t.Fatalf("the partial selection copied %q", got)
+	}
+}
+
 func TestTheWheelScrolls(t *testing.T) {
 	var lines strings.Builder
 	for i := range 120 {
