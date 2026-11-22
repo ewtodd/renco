@@ -131,11 +131,13 @@ func TestASelectionOfACutCodeLineCopiesTheWholeLine(t *testing.T) {
 	}
 	a.Drag(0, row, 99, row)
 	want := strings.TrimRight(long, " ") // a row's trailing spaces are not copied
+	waitScreen(t, a, fmt.Sprintf("copied %d chars", len([]rune(want))))
 	if got := a.Copied(); got != want {
 		t.Fatalf("copied %q, want the whole uncut line", got)
 	}
 	// A partial selection of the same row copies that part, no more.
 	a.Drag(3, row, 12, row)
+	waitScreen(t, a, "copied 9 chars")
 	if got := a.Copied(); got != "nix build" {
 		t.Fatalf("the partial selection copied %q", got)
 	}
