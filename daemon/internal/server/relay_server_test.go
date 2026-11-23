@@ -46,6 +46,25 @@ func toolResult(t *testing.T, fake *fakellm.Server, callID string) map[string]an
 	return out
 }
 
+// resultText finds a text tool's result (Read, Bash, ...) in any request the
+// fake received.
+func resultText(t *testing.T, fake *fakellm.Server, callID string) string {
+	t.Helper()
+	var out string
+	waitUntil(t, "the result of "+callID, func() bool {
+		for i := 0; i < fake.Count(); i++ {
+			for _, m := range wire(t, fake, i) {
+				if str(m, "role") == "tool" && str(m, "tool_call_id") == callID {
+					out = str(m, "content")
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return out
+}
+
 func requestWith(t *testing.T, fake *fakellm.Server, marker string) int {
 	t.Helper()
 	for i := 0; i < fake.Count(); i++ {

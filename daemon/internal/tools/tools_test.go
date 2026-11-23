@@ -52,7 +52,8 @@ func setup(t *testing.T, gate *approval.Gate) *fixture {
 	}
 }
 
-func (f *fixture) callCtx(t *testing.T, c context.Context, name string, args any) map[string]any {
+// run is a tool's result as it comes back, text or JSON.
+func (f *fixture) run(t *testing.T, c context.Context, name string, args any) string {
 	t.Helper()
 	tool, ok := f.reg.Lookup(name)
 	if !ok {
@@ -66,6 +67,13 @@ func (f *fixture) callCtx(t *testing.T, c context.Context, name string, args any
 	if err != nil {
 		t.Fatalf("%s: infrastructure error: %v", name, err)
 	}
+	return out
+}
+
+// callCtx is a JSON result: a failure, or the answer of a structured tool.
+func (f *fixture) callCtx(t *testing.T, c context.Context, name string, args any) map[string]any {
+	t.Helper()
+	out := f.run(t, c, name, args)
 	var m map[string]any
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
 		t.Fatalf("%s returned non-JSON %q: %v", name, out, err)
@@ -76,6 +84,42 @@ func (f *fixture) callCtx(t *testing.T, c context.Context, name string, args any
 func (f *fixture) call(t *testing.T, name string, args any) map[string]any {
 	t.Helper()
 	return f.callCtx(t, ctx, name, args)
+}
+
+// textCtx is the success of a tool that answers in text; an error result
+// fails the test.
+func (f *fixture) textCtx(t *testing.T, c context.Context, name string, args any) string {
+	t.Helper()
+	out := f.run(t, c, name, args)
+	var m map[string]any
+	if json.Unmarshal([]byte(out), &m) == nil && m["error"] != nil {
+		t.Fatalf("%s(%v) failed: %s", name, args, out)
+	}
+	return out
+}
+
+func (f *fixture) text(t *testing.T, name string, args any) string {
+	t.Helper()
+	return f.textCtx(t, ctx, name, args)
+}
+
+// structured is a call as a script makes it: a text tool's JSON object.
+func (f *fixture) structured(t *testing.T, name string, args any) map[string]any {
+	t.Helper()
+	f.env.Structured = true
+	defer func() { f.env.Structured = false }()
+	return f.call(t, name, args)
+}
+
+// body is a text result without its bracketed notes, and the notes.
+func body(text string) (string, []string) {
+	lines := strings.Split(text, "\n")
+	var notes []string
+	for len(lines) > 0 && strings.HasPrefix(lines[len(lines)-1], "[") && strings.HasSuffix(lines[len(lines)-1], "]") {
+		notes = append([]string{lines[len(lines)-1]}, notes...)
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n"), notes
 }
 
 func (f *fixture) write(t *testing.T, rel, content string) string {
@@ -210,29 +254,38 @@ func catN(n int, line string) string { return fmt.Sprintf("%6d\t%s", n, line) }
 func TestReadShowsLinesTheWayCatNNumbersThem(t *testing.T) {
 	f := setup(t, nil)
 	f.write(t, "a.txt", "alpha\nbeta\ngamma\n")
-	r := f.call(t, "Read", map[string]any{"file_path": "a.txt"})
-	if str(r, "content") != "     1\talpha\n     2\tbeta\n     3\tgamma" || num(r, "total_lines") != 3 || r["truncated"] == true {
-		t.Fatalf("read = %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "a.txt"}); got != "     1\talpha\n     2\tbeta\n     3\tgamma" {
+		t.Fatalf("read = %q", got)
 	}
 	if r := f.call(t, "Read", map[string]any{"path": "a.txt"}); !strings.Contains(str(r, "error"), "file_path, not path") {
 		t.Fatalf("the old parameter name must be pointed at file_path: %v", r)
 	}
 }
 
+// A script indexes Read's object, as before the text results.
+func TestAScriptStillGetsReadsObject(t *testing.T) {
+	f := setup(t, nil)
+	f.write(t, "a.txt", "l1\nl2\nl3\n")
+	r := f.structured(t, "Read", map[string]any{"file_path": "a.txt", "limit": 2})
+	if str(r, "content") != catN(1, "l1")+"\n"+catN(2, "l2") || num(r, "total_lines") != 3 || r["truncated"] != true || num(r, "next_offset") != 3 {
+		t.Fatalf("a script's read = %v", r)
+	}
+	if got := f.text(t, "Read", map[string]any{"file_path": "a.txt", "limit": 2}); strings.HasPrefix(got, "{") {
+		t.Fatalf("Structured leaked into the next call: %q", got)
+	}
+}
+
 func TestReadOffsetLimitAndContinuation(t *testing.T) {
 	f := setup(t, nil)
 	f.write(t, "a.txt", "l1\nl2\nl3\nl4\nl5\n")
-	r := f.call(t, "Read", map[string]any{"file_path": "a.txt", "offset": 2, "limit": 2})
-	if str(r, "content") != catN(2, "l2")+"\n"+catN(3, "l3") || r["truncated"] != true || num(r, "next_offset") != 4 {
-		t.Fatalf("read = %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "a.txt", "offset": 2, "limit": 2}); got != catN(2, "l2")+"\n"+catN(3, "l3")+"\n[lines 2-3 of 5; continue with offset=4]" {
+		t.Fatalf("read = %q", got)
 	}
-	r = f.call(t, "Read", map[string]any{"file_path": "a.txt", "offset": 4})
-	if str(r, "content") != catN(4, "l4")+"\n"+catN(5, "l5") || r["truncated"] == true {
-		t.Fatalf("read to the end = %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "a.txt", "offset": 4}); got != catN(4, "l4")+"\n"+catN(5, "l5") {
+		t.Fatalf("read to the end = %q", got)
 	}
-	r = f.call(t, "Read", map[string]any{"file_path": "a.txt", "offset": 9})
-	if isErr(r) || str(r, "content") != "" || !strings.Contains(str(r, "note"), "past its end") {
-		t.Fatalf("an offset past the end = %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "a.txt", "offset": 9}); got != "[offset 9 is past the end: the file has 5 lines]" {
+		t.Fatalf("an offset past the end = %q", got)
 	}
 }
 
@@ -243,23 +296,27 @@ func TestReadDefaultLimitIs2000(t *testing.T) {
 		fmt.Fprintf(&b, "%d\n", i)
 	}
 	f.write(t, "big.txt", b.String())
-	r := f.call(t, "Read", map[string]any{"file_path": "big.txt"})
-	lines := strings.Split(str(r, "content"), "\n")
-	if len(lines) != 2000 || num(r, "next_offset") != 2001 || num(r, "total_lines") != 2500 {
-		t.Fatalf("got %d lines, next_offset %d, total %d", len(lines), num(r, "next_offset"), num(r, "total_lines"))
+	content, notes := body(f.text(t, "Read", map[string]any{"file_path": "big.txt"}))
+	lines := strings.Split(content, "\n")
+	if len(lines) != 2000 || lines[1999] != catN(2000, "2000") || strings.Join(notes, "|") != "[lines 1-2000 of 2500; continue with offset=2001]" {
+		t.Fatalf("got %d lines, the last %q, notes %q", len(lines), lines[len(lines)-1], notes)
 	}
-	if r := f.call(t, "Read", map[string]any{"file_path": "big.txt", "limit": 2500}); len(strings.Split(str(r, "content"), "\n")) != 2500 {
-		t.Fatalf("a limit over 2000 is honoured: %v", r["next_offset"])
+	content, notes = body(f.text(t, "Read", map[string]any{"file_path": "big.txt", "limit": 2500}))
+	if len(strings.Split(content, "\n")) != 2500 || len(notes) != 0 {
+		t.Fatalf("a limit over 2000 is honoured: notes %q", notes)
 	}
 }
 
 func TestReadCutsLongLinesAndHonorsTheCharacterBudget(t *testing.T) {
 	f := setup(t, nil)
-	f.write(t, "long.txt", strings.Repeat("x", 5000)+"\nshort\n")
-	r := f.call(t, "Read", map[string]any{"file_path": "long.txt"})
-	first := strings.SplitN(str(r, "content"), "\n", 2)[0]
+	f.write(t, "long.txt", strings.Repeat("x", 5000)+"\nshort\n"+strings.Repeat("z", 2001)+"\n")
+	content, notes := body(f.text(t, "Read", map[string]any{"file_path": "long.txt"}))
+	first := strings.SplitN(content, "\n", 2)[0]
 	if !strings.HasSuffix(first, "... [truncated]") || len(first) > 2100 {
 		t.Fatalf("long line came back as %d chars: %q...", len(first), first[:40])
+	}
+	if strings.Join(notes, "|") != "[lines 1 and 3 cut at 2000 characters]" {
+		t.Fatalf("the cut lines are not named: %q", notes)
 	}
 
 	var b strings.Builder
@@ -267,13 +324,18 @@ func TestReadCutsLongLinesAndHonorsTheCharacterBudget(t *testing.T) {
 		b.WriteString(strings.Repeat("y", 1900) + "\n")
 	}
 	f.write(t, "wide.txt", b.String())
-	r = f.call(t, "Read", map[string]any{"file_path": "wide.txt"})
-	content := str(r, "content")
-	if len(content) > 100_000 || r["truncated"] != true || num(r, "next_offset") < 2 {
-		t.Fatalf("budget: %d chars, truncated %v, next_offset %d", len(content), r["truncated"], num(r, "next_offset"))
+	content, notes = body(f.text(t, "Read", map[string]any{"file_path": "wide.txt"}))
+	last := len(strings.Split(content, "\n"))
+	if len(content) > 100_000 || last < 2 || last >= 80 ||
+		strings.Join(notes, "|") != fmt.Sprintf("[lines 1-%d of 80; continue with offset=%d]", last, last+1) {
+		t.Fatalf("budget: %d chars in %d lines, notes %q", len(content), last, notes)
 	}
-	if !strings.HasPrefix(content[strings.LastIndex(content, "\n")+1:], catN(num(r, "next_offset")-1, "")) {
+	if !strings.HasPrefix(content[strings.LastIndex(content, "\n")+1:], catN(last, "")) {
 		t.Fatal("a budget cut must stop at a whole line")
+	}
+	f.write(t, "many.txt", strings.Repeat(strings.Repeat("w", 2001)+"\n", 7))
+	if _, notes := body(f.text(t, "Read", map[string]any{"file_path": "many.txt"})); strings.Join(notes, "|") != "[lines 1, 2, 3, 4, 5 and 2 more cut at 2000 characters]" {
+		t.Fatalf("many cut lines: %q", notes)
 	}
 }
 
@@ -301,9 +363,8 @@ func TestReadRefusals(t *testing.T) {
 		t.Errorf(".env must be refused without leaking it: %v", r)
 	}
 	f.write(t, "empty.txt", "")
-	if r := f.call(t, "Read", map[string]any{"file_path": "empty.txt"}); isErr(r) || str(r, "content") != "" || num(r, "total_lines") != 0 ||
-		!strings.Contains(str(r, "note"), "exists but is empty") {
-		t.Errorf("empty file: %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "empty.txt"}); got != "[the file is empty]" {
+		t.Errorf("empty file: %q", got)
 	}
 }
 
@@ -319,17 +380,15 @@ func TestReadTextWhoseSniffWindowEndsInsideACharacter(t *testing.T) {
 	for _, lead := range []int{8189, 8190, 8191} {
 		name := fmt.Sprintf("dash%d.md", lead)
 		f.write(t, name, pad(lead)+"– and \U0001F431 after\nline two\n")
-		r := f.call(t, "Read", map[string]any{"file_path": name})
-		if isErr(r) || !strings.Contains(str(r, "content"), "– and \U0001F431 after") || num(r, "total_lines") != lead/100+2 {
-			t.Errorf("%d bytes before the dash: %v", lead, r["error"])
+		got := f.text(t, "Read", map[string]any{"file_path": name})
+		if !strings.Contains(got, "– and \U0001F431 after") || !strings.HasSuffix(got, "\n"+catN(lead/100+2, "line two")) {
+			t.Errorf("%d bytes before the dash: %.80q", lead, got[max(0, len(got)-80):])
 		}
 	}
 	for _, lead := range []int{8189, 8190, 8191} {
 		name := fmt.Sprintf("cat%d.md", lead)
 		f.write(t, name, pad(lead)+"\U0001F431\n")
-		if r := f.call(t, "Read", map[string]any{"file_path": name}); isErr(r) {
-			t.Errorf("%d bytes before a 4-byte character: %v", lead, str(r, "error"))
-		}
+		f.text(t, "Read", map[string]any{"file_path": name})
 	}
 	for name, tail := range map[string]string{"ff.dat": "\xff", "cont.dat": "\x80", "lead.dat": "\xc0"} {
 		f.write(t, name, strings.Repeat("a", 8191)+tail+"rest\n")
@@ -344,13 +403,13 @@ func TestReadResolvesRelativeToTheSessionAndTilde(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.home, "top.txt"), []byte("home file\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := f.call(t, "Read", map[string]any{"file_path": "~/top.txt"}); str(r, "content") != catN(1, "home file") {
-		t.Fatalf("~ path: %v", r)
+	if got := f.text(t, "Read", map[string]any{"file_path": "~/top.txt"}); got != catN(1, "home file") {
+		t.Fatalf("~ path: %q", got)
 	}
 	f.write(t, "sub/x.txt", "in sub\n")
-	f.call(t, "Bash", map[string]any{"command": "cd sub"})
-	if r := f.call(t, "Read", map[string]any{"file_path": "x.txt"}); str(r, "content") != catN(1, "in sub") {
-		t.Fatalf("a relative path must follow the session's cwd after cd: %v", r)
+	f.text(t, "Bash", map[string]any{"command": "cd sub"})
+	if got := f.text(t, "Read", map[string]any{"file_path": "x.txt"}); got != catN(1, "in sub") {
+		t.Fatalf("a relative path must follow the session's cwd after cd: %q", got)
 	}
 }
 
@@ -358,19 +417,22 @@ func TestReadResolvesRelativeToTheSessionAndTilde(t *testing.T) {
 
 func TestWriteCreatesANewFileWithoutARead(t *testing.T) {
 	f := setup(t, nil)
-	r := f.call(t, "Write", map[string]any{"file_path": "a/b/c.txt", "content": "hello\n"})
+	got := f.text(t, "Write", map[string]any{"file_path": "a/b/c.txt", "content": "hello\n"})
 	p := filepath.Join(f.cwd, "a", "b", "c.txt")
-	if isErr(r) || read(t, p) != "hello\n" || num(r, "bytes_written") != 6 || r["verified"] != true || r["dirs_created"] != true {
-		t.Fatalf("write = %v", r)
-	}
-	if str(r, "resolved_path") != p {
-		t.Fatalf("resolved_path = %q, want %q", str(r, "resolved_path"), p)
+	if read(t, p) != "hello\n" || got != "Wrote 6 bytes to "+p+" (created, with its missing directories)." {
+		t.Fatalf("write = %q", got)
 	}
 	// The session wrote it, so it knows all of it: no read is needed to
 	// write it again.
-	r = f.call(t, "Write", map[string]any{"file_path": "a/b/c.txt", "content": "bye\n"})
-	if isErr(r) || read(t, p) != "bye\n" || r["dirs_created"] == true {
-		t.Fatalf("overwrite of its own file = %v", r)
+	if got := f.text(t, "Write", map[string]any{"file_path": "a/b/c.txt", "content": "bye\n"}); read(t, p) != "bye\n" || got != "Wrote 4 bytes to "+p+"." {
+		t.Fatalf("overwrite of its own file = %q", got)
+	}
+	if got := f.text(t, "Write", map[string]any{"file_path": "a/b/d.txt", "content": ""}); got != "Wrote 0 bytes to "+filepath.Join(f.cwd, "a", "b", "d.txt")+" (created)." {
+		t.Fatalf("a new file in a directory that exists = %q", got)
+	}
+	r := f.structured(t, "Write", map[string]any{"file_path": "a/b/c.txt", "content": "again\n"})
+	if num(r, "bytes_written") != 6 || r["verified"] != true || r["dirs_created"] != false || str(r, "resolved_path") != p {
+		t.Fatalf("a script's write = %v", r)
 	}
 }
 
@@ -381,27 +443,27 @@ func TestWriteOverAFileNeedsAWholeReadFirst(t *testing.T) {
 	if !strings.Contains(str(r, "error"), "has not been read") || read(t, p) != "v1\n" {
 		t.Fatalf("a write over an unread file = %v; file %q", r, read(t, p))
 	}
-	f.call(t, "Read", map[string]any{"file_path": "s.txt"})
-	if r := f.call(t, "Write", map[string]any{"file_path": "s.txt", "content": "v2\n"}); isErr(r) || read(t, p) != "v2\n" {
-		t.Fatalf("a write after a read = %v", r)
+	f.text(t, "Read", map[string]any{"file_path": "s.txt"})
+	if f.text(t, "Write", map[string]any{"file_path": "s.txt", "content": "v2\n"}); read(t, p) != "v2\n" {
+		t.Fatalf("a write after a read left %q", read(t, p))
 	}
 
 	// A read of part of a file does not let Write replace all of it; reading
 	// the rest, in any order, does.
 	q := f.write(t, "long.txt", "1\n2\n3\n4\n5\n6\n")
-	f.call(t, "Read", map[string]any{"file_path": "long.txt", "offset": 4})
+	f.text(t, "Read", map[string]any{"file_path": "long.txt", "offset": 4})
 	r = f.call(t, "Write", map[string]any{"file_path": "long.txt", "content": "new\n"})
 	if !strings.Contains(str(r, "error"), "only in part (lines 4-6 of its 6 lines)") || read(t, q) != "1\n2\n3\n4\n5\n6\n" {
 		t.Fatalf("a write after a partial read = %v", r)
 	}
-	f.call(t, "Read", map[string]any{"file_path": "long.txt", "limit": 3})
-	if r := f.call(t, "Write", map[string]any{"file_path": "long.txt", "content": "new\n"}); isErr(r) || read(t, q) != "new\n" {
-		t.Fatalf("a write after reading every part = %v", r)
+	f.text(t, "Read", map[string]any{"file_path": "long.txt", "limit": 3})
+	if f.text(t, "Write", map[string]any{"file_path": "long.txt", "content": "new\n"}); read(t, q) != "new\n" {
+		t.Fatalf("a write after reading every part left %q", read(t, q))
 	}
 
 	// The head of a file is not all of it either.
 	h := f.write(t, "head.txt", "1\n2\n3\n4\n")
-	f.call(t, "Read", map[string]any{"file_path": "head.txt", "limit": 2})
+	f.text(t, "Read", map[string]any{"file_path": "head.txt", "limit": 2})
 	r = f.call(t, "Write", map[string]any{"file_path": "head.txt", "content": "new\n"})
 	if !strings.Contains(str(r, "error"), "only in part (lines 1-2 of its 4 lines)") || read(t, h) != "1\n2\n3\n4\n" {
 		t.Fatalf("a write after reading the head = %v", r)
@@ -411,7 +473,7 @@ func TestWriteOverAFileNeedsAWholeReadFirst(t *testing.T) {
 func TestWriteIsRefusedWhenTheFileChangedSinceTheRead(t *testing.T) {
 	f := setup(t, nil)
 	p := f.write(t, "s.txt", "v1\n")
-	f.call(t, "Read", map[string]any{"file_path": "s.txt"})
+	f.text(t, "Read", map[string]any{"file_path": "s.txt"})
 	if err := os.WriteFile(p, []byte("changed elsewhere\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -419,10 +481,8 @@ func TestWriteIsRefusedWhenTheFileChangedSinceTheRead(t *testing.T) {
 	if !strings.Contains(str(r, "error"), "changed on disk since") || read(t, p) != "changed elsewhere\n" {
 		t.Fatalf("a write over a changed file = %v; file %q", r, read(t, p))
 	}
-	f.call(t, "Read", map[string]any{"file_path": "s.txt"})
-	if r := f.call(t, "Write", map[string]any{"file_path": "s.txt", "content": "v2\n"}); isErr(r) {
-		t.Fatalf("a write after reading the change = %v", r)
-	}
+	f.text(t, "Read", map[string]any{"file_path": "s.txt"})
+	f.text(t, "Write", map[string]any{"file_path": "s.txt", "content": "v2\n"})
 
 	// A file touched but holding the same bytes has not changed.
 	if err := os.WriteFile(p, []byte("v2\n"), 0o644); err != nil {
@@ -430,9 +490,7 @@ func TestWriteIsRefusedWhenTheFileChangedSinceTheRead(t *testing.T) {
 	}
 	later := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(p, later, later)
-	if r := f.call(t, "Write", map[string]any{"file_path": "s.txt", "content": "v3\n"}); isErr(r) {
-		t.Fatalf("a touched but unchanged file = %v", r)
-	}
+	f.text(t, "Write", map[string]any{"file_path": "s.txt", "content": "v3\n"})
 
 	// A change of the same size, with the time set back, is still a change.
 	fi, _ := os.Stat(p)
@@ -451,10 +509,8 @@ func TestWriteKeepsAnExistingMode(t *testing.T) {
 	if err := os.Chmod(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, "Read", map[string]any{"file_path": "run.sh"})
-	if r := f.call(t, "Write", map[string]any{"file_path": "run.sh", "content": "#!/bin/sh\necho hi\n"}); isErr(r) {
-		t.Fatal(r)
-	}
+	f.text(t, "Read", map[string]any{"file_path": "run.sh"})
+	f.text(t, "Write", map[string]any{"file_path": "run.sh", "content": "#!/bin/sh\necho hi\n"})
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode = %v, want 0755 kept", fi.Mode().Perm())
 	}
@@ -485,8 +541,8 @@ func TestWriteProtectedFilesNeedApproval(t *testing.T) {
 		asked++
 		return approval.Once, nil
 	}, nil)
-	if r := f.call(t, "Write", map[string]any{"file_path": "AGENTS.md", "content": "rules\n"}); isErr(r) || asked != 1 {
-		t.Fatalf("approved protected write: %v (asked %d)", r, asked)
+	if f.text(t, "Write", map[string]any{"file_path": "AGENTS.md", "content": "rules\n"}); asked != 1 {
+		t.Fatalf("approved protected write asked %d times", asked)
 	}
 	// An unread file is refused before anyone is asked to approve the write.
 	f.write(t, "CLAUDE.md", "old\n")
@@ -498,16 +554,19 @@ func TestWriteProtectedFilesNeedApproval(t *testing.T) {
 // On 2026-11-10 and 11 a chat model wrote the read tool's display of a notes
 // file back as the file, and the file took a layer of line numbers each time.
 // Read's display is cat -n's now; the "N|" one it had before is still caught,
-// since a resumed session's history shows it.
+// since a resumed session's history shows it, and so is the JSON result Read
+// answered with until 2026-11-22.
 func TestWriteRefusesReadsOutputPastedBack(t *testing.T) {
 	f := setup(t, nil)
 	p := f.write(t, "notes.md", "# Notes\n\n- a\n")
-	shown := f.call(t, "Read", map[string]any{"file_path": "notes.md"})
-	result, _ := json.Marshal(shown)
+	shown := f.text(t, "Read", map[string]any{"file_path": "notes.md"})
+	result, _ := json.Marshal(f.structured(t, "Read", map[string]any{"file_path": "notes.md"}))
+	cut := f.text(t, "Read", map[string]any{"file_path": "notes.md", "limit": 2})
 	old, _ := json.Marshal(map[string]any{"content": "1|# Notes\n2|\n3|- a", "total_lines": 3})
 	for name, content := range map[string]string{
-		"Read's content":                str(shown, "content") + "\n",
-		"Read's whole result":           string(result),
+		"Read's text":                   shown + "\n",
+		"Read's text with its note":     cut,
+		"Read's old JSON result":        string(result),
 		"a stretch from an offset":      catN(7, "x") + "\n" + catN(8, "y") + "\n" + catN(9, "z"),
 		"numbers stacked by repeats":    catN(1, catN(1, "# Notes")) + "\n" + catN(2, catN(2, "")),
 		"a number wider than six":       catN(1234567, "a") + "\n" + catN(1234568, "b"),
@@ -526,9 +585,56 @@ func TestWriteRefusesReadsOutputPastedBack(t *testing.T) {
 		"| a | b |\n|---|---|\n| 1 | 2 |\n", "1|only one line\n", "1|a\n3|b\n", "01|a\n02|b\n", "0|a\n1|b\n",
 		"+1|a\n+2|b\n", `{"content": "1|a"}`,
 		"1\talpha\n2\tbeta\n", "id\tname\n1\ta\n2\tb\n", catN(1, "only one line") + "\n", "  1\ta\n  2\tb\n", catN(1, "a") + "\n" + catN(3, "b"),
+		catN(1, "a") + "\n[a bracketed line]\n",
 	} {
-		if r := f.call(t, "Write", map[string]any{"file_path": fmt.Sprintf("ok%d.txt", i), "content": content}); isErr(r) {
-			t.Errorf("%q was refused: %v", content, r)
+		f.text(t, "Write", map[string]any{"file_path": fmt.Sprintf("ok%d.txt", i), "content": content})
+	}
+}
+
+// From 2026-11-12 the chat model, shown Read's JSON result with its lines
+// escaped into one, wrote that view back: notes files flattened to one line
+// of \n and \t escapes, with the numbers and the {"content": ...} wrapper in
+// them. Written with the backslashes as plain characters, as a raw argument
+// string carries them.
+func TestWriteRefusesTextWhoseLineBreaksAreEscapes(t *testing.T) {
+	f := setup(t, nil)
+	p := f.write(t, "log.md", "# Log\n- a\n")
+	f.text(t, "Read", map[string]any{"file_path": "log.md"})
+	display := `     1\t# Log\n     2\t- a`
+	for name, content := range map[string]string{
+		"the numbered lines, escaped":        display,
+		"with a trailing escape":             display + `\n`,
+		"inside the result's opening":        `{"content":"` + display,
+		"the whole old result, cut short":    `{"content": "` + display + `", "total_lines": 2, "file_size": 10, "trunc`,
+		"with a backslash of the file's own": `     1\t# C:\\notes\n     2\t- a`,
+	} {
+		r := f.call(t, "Write", map[string]any{"file_path": "log.md", "content": content})
+		if e := str(r, "error"); !strings.Contains(e, "Read's display of a file flattened to one line") || !strings.Contains(e, "real line breaks") {
+			t.Errorf("%s: write = %v", name, r)
+		}
+	}
+	for name, content := range map[string]string{
+		"a note written as one line": `# Log\n\n- a\n- b\n`,
+		"a markdown table":           `| day | done |\n|---|---|\n| 2026-11-22 (Sun) | the list |`,
+		"two escapes":                `first\nsecond\nthird`,
+	} {
+		if r := f.call(t, "Write", map[string]any{"file_path": "log.md", "content": content}); str(r, "error") !=
+			`Nothing was written: the text has \n escapes where line breaks belong; write real line breaks.` {
+			t.Errorf("%s: write = %v", name, r)
+		}
+	}
+	if read(t, p) != "# Log\n- a\n" {
+		t.Fatalf("the file changed: %q", read(t, p))
+	}
+	for i, content := range []string{
+		`fmt.Println("one line\n")`,                      // a single escape
+		"printf 'a\\nb\\nc\\n'\necho done\n",             // escapes beside real line breaks
+		`{"text": "no escapes at all"}`,                  // none
+		"     1\\tlooks numbered\n     2\\tbut is not\n", // real line breaks
+	} {
+		f.text(t, "Write", map[string]any{"file_path": fmt.Sprintf("ok%d.txt", i), "content": content})
+		if got := read(t, filepath.Join(f.cwd, fmt.Sprintf("ok%d.txt", i))); got != content {
+			t.Errorf("%q was written as %q", content, got)
 		}
 	}
 }
@@ -562,25 +668,32 @@ func TestWriteRequiresContent(t *testing.T) {
 // readThen reads rel in the session, as Edit and Write need.
 func (f *fixture) readThen(t *testing.T, rel string) {
 	t.Helper()
-	if r := f.call(t, "Read", map[string]any{"file_path": rel}); isErr(r) {
-		t.Fatalf("read %s: %v", rel, r)
-	}
+	f.text(t, "Read", map[string]any{"file_path": rel})
+}
+
+// edited is an Edit's success: the file it names, then the diff.
+func (f *fixture) edited(t *testing.T, args map[string]any) (head, diff string) {
+	t.Helper()
+	head, diff, _ = strings.Cut(f.text(t, "Edit", args), "\n")
+	return head, diff
 }
 
 func TestEditReplacesAUniqueMatchAndReturnsADiff(t *testing.T) {
 	f := setup(t, nil)
 	p := f.write(t, "m.go", "package m\n\nconst A = 1\n")
 	f.readThen(t, "m.go")
-	r := f.call(t, "Edit", map[string]any{"file_path": "m.go", "old_string": "const A = 1", "new_string": "const A = 2"})
-	if r["success"] != true || read(t, p) != "package m\n\nconst A = 2\n" {
-		t.Fatalf("edit = %v; file %q", r, read(t, p))
+	head, d := f.edited(t, map[string]any{"file_path": "m.go", "old_string": "const A = 1", "new_string": "const A = 2"})
+	if head != "Edited "+p || read(t, p) != "package m\n\nconst A = 2\n" {
+		t.Fatalf("edit = %q; file %q", head, read(t, p))
 	}
-	if d := str(r, "diff"); !strings.Contains(d, "-const A = 1") || !strings.Contains(d, "+const A = 2") {
+	if !strings.HasPrefix(d, "--- a/m.go\n+++ b/m.go\n@@ ") || !strings.Contains(d, "\n-const A = 1\n+const A = 2\n") {
 		t.Fatalf("diff = %q", d)
 	}
 	// Its own edit leaves the session knowing the file: a second needs no read.
-	if r := f.call(t, "Edit", map[string]any{"file_path": "m.go", "old_string": "const A = 2", "new_string": "const A = 3"}); r["success"] != true {
-		t.Fatalf("a second edit = %v", r)
+	f.edited(t, map[string]any{"file_path": "m.go", "old_string": "const A = 2", "new_string": "const A = 3"})
+	r := f.structured(t, "Edit", map[string]any{"file_path": "m.go", "old_string": "const A = 3", "new_string": "const A = 4"})
+	if r["success"] != true || !strings.Contains(str(r, "diff"), "+const A = 4") || str(r, "resolved_path") != p {
+		t.Fatalf("a script's edit = %v", r)
 	}
 }
 
@@ -592,10 +705,8 @@ func TestEditNeedsAReadAndAnUnchangedFile(t *testing.T) {
 		t.Fatalf("an edit of an unread file = %v", r)
 	}
 	// Part of the file is enough for Edit.
-	f.call(t, "Read", map[string]any{"file_path": "m.txt", "offset": 2, "limit": 1})
-	if r := f.call(t, "Edit", map[string]any{"file_path": "m.txt", "old_string": "two", "new_string": "2"}); r["success"] != true {
-		t.Fatalf("an edit after a partial read = %v", r)
-	}
+	f.text(t, "Read", map[string]any{"file_path": "m.txt", "offset": 2, "limit": 1})
+	f.edited(t, map[string]any{"file_path": "m.txt", "old_string": "two", "new_string": "2"})
 	if err := os.WriteFile(p, []byte("one\n2\nthree\nfour\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -616,8 +727,24 @@ func TestEditRefusesAMatchThatCutsAWord(t *testing.T) {
 		t.Fatalf("a partial-word edit = %v; file %q", r, read(t, p))
 	}
 	// The whole entry on its boundary still edits.
-	if r := f.call(t, "Edit", map[string]any{"file_path": "g.txt", "old_string": "- Gerald's Game (2017, Mike Flanagan)", "new_string": "- Gerald's Game (2017, Mike Flanagan) — watched twice"}); r["success"] != true || !strings.Contains(read(t, p), "— watched twice") {
-		t.Fatalf("the whole entry edit = %v; file %q", r, read(t, p))
+	if f.edited(t, map[string]any{"file_path": "g.txt", "old_string": "- Gerald's Game (2017, Mike Flanagan)", "new_string": "- Gerald's Game (2017, Mike Flanagan) — watched twice"}); !strings.Contains(read(t, p), "— watched twice") {
+		t.Fatalf("the whole entry edit left %q", read(t, p))
+	}
+	// A match that starts with a line break or punctuation cuts no word,
+	// whatever ends the line before it.
+	q := f.write(t, "h.md", "- one\n---\n- two(2017)\n")
+	f.readThen(t, "h.md")
+	if f.edited(t, map[string]any{"file_path": "h.md", "old_string": "\n---\n", "new_string": "\n\n---\n\n"}); read(t, q) != "- one\n\n---\n\n- two(2017)\n" {
+		t.Fatalf("a separator after a word left %q", read(t, q))
+	}
+	if f.edited(t, map[string]any{"file_path": "h.md", "old_string": "(2017)", "new_string": "(2018)"}); read(t, q) != "- one\n\n---\n\n- two(2018)\n" {
+		t.Fatalf("a bracketed year against a word left %q", read(t, q))
+	}
+	if f.edited(t, map[string]any{"file_path": "h.md", "old_string": "two(", "new_string": "three("}); read(t, q) != "- one\n\n---\n\n- three(2018)\n" {
+		t.Fatalf("a match ending in punctuation before a word left %q", read(t, q))
+	}
+	if r := f.call(t, "Edit", map[string]any{"file_path": "h.md", "old_string": "thre", "new_string": "four"}); !strings.Contains(str(r, "error"), "only inside a larger word") {
+		t.Fatalf("a match that ends inside a word = %v", r)
 	}
 }
 
@@ -629,9 +756,8 @@ func TestEditRefusesAmbiguityUnlessReplaceAll(t *testing.T) {
 	if !isErr(r) || !strings.Contains(str(r, "error"), "2") || read(t, p) != "x = 1\ny = 2\nx = 1\n" {
 		t.Fatalf("ambiguous edit = %v", r)
 	}
-	r = f.call(t, "Edit", map[string]any{"file_path": "d.txt", "old_string": "x = 1", "new_string": "x = 9", "replace_all": true})
-	if r["success"] != true || read(t, p) != "x = 9\ny = 2\nx = 9\n" {
-		t.Fatalf("replace_all = %v; file %q", r, read(t, p))
+	if f.edited(t, map[string]any{"file_path": "d.txt", "old_string": "x = 1", "new_string": "x = 9", "replace_all": true}); read(t, p) != "x = 9\ny = 2\nx = 9\n" {
+		t.Fatalf("replace_all left %q", read(t, p))
 	}
 }
 
@@ -639,15 +765,13 @@ func TestEditToleratesWhitespaceAndReindents(t *testing.T) {
 	f := setup(t, nil)
 	p := f.write(t, "f.go", "func f() int {\n\treturn 1\n}\n")
 	f.readThen(t, "f.go")
-	r := f.call(t, "Edit", map[string]any{"file_path": "f.go", "old_string": "    return 1", "new_string": "    return 2"})
-	if r["success"] != true || read(t, p) != "func f() int {\n\treturn 2\n}\n" {
-		t.Fatalf("indentation-flexible edit = %v; file %q", r, read(t, p))
+	if f.edited(t, map[string]any{"file_path": "f.go", "old_string": "    return 1", "new_string": "    return 2"}); read(t, p) != "func f() int {\n\treturn 2\n}\n" {
+		t.Fatalf("indentation-flexible edit left %q", read(t, p))
 	}
 	q := f.write(t, "g.py", "call(a, b)\n")
 	f.readThen(t, "g.py")
-	r = f.call(t, "Edit", map[string]any{"file_path": "g.py", "old_string": "call(a,   b)", "new_string": "call(a, c)"})
-	if r["success"] != true || read(t, q) != "call(a, c)\n" {
-		t.Fatalf("whitespace-normalized edit = %v; file %q", r, read(t, q))
+	if f.edited(t, map[string]any{"file_path": "g.py", "old_string": "call(a,   b)", "new_string": "call(a, c)"}); read(t, q) != "call(a, c)\n" {
+		t.Fatalf("whitespace-normalized edit left %q", read(t, q))
 	}
 }
 
@@ -664,10 +788,9 @@ func TestEditEdgeCases(t *testing.T) {
 	if r := f.call(t, "Edit", map[string]any{"file_path": "e.txt", "old_string": "hello", "new_string": "hello"}); !isErr(r) {
 		t.Errorf("identical strings: %v", r)
 	}
-	f.call(t, "Edit", map[string]any{"file_path": "e.txt", "old_string": "hello world", "new_string": "goodbye world"})
-	r := f.call(t, "Edit", map[string]any{"file_path": "e.txt", "old_string": "hello world", "new_string": "goodbye world"})
-	if r["success"] != true || r["no_change"] != true || read(t, p) != "goodbye world\n" {
-		t.Errorf("an already-applied edit = %v", r)
+	f.edited(t, map[string]any{"file_path": "e.txt", "old_string": "hello world", "new_string": "goodbye world"})
+	if got := f.text(t, "Edit", map[string]any{"file_path": "e.txt", "old_string": "hello world", "new_string": "goodbye world"}); got != "No change: "+p+" already holds new_string, so this edit was made before." || read(t, p) != "goodbye world\n" {
+		t.Errorf("an already-applied edit = %q", got)
 	}
 	if r := f.call(t, "Edit", map[string]any{"file_path": filepath.Join(f.home, ".ssh", "known_hosts"), "old_string": "a", "new_string": "b"}); !isErr(r) {
 		t.Errorf("edit of a denied path: %v", r)
@@ -679,14 +802,81 @@ func TestEditEdgeCases(t *testing.T) {
 
 func TestEditWithAnEmptyOldStringCreatesAFile(t *testing.T) {
 	f := setup(t, nil)
-	r := f.call(t, "Edit", map[string]any{"file_path": "new/n.txt", "old_string": "", "new_string": "first\n"})
-	if r["success"] != true || read(t, filepath.Join(f.cwd, "new", "n.txt")) != "first\n" || !strings.Contains(str(r, "diff"), "+first") {
-		t.Fatalf("create = %v", r)
+	n := filepath.Join(f.cwd, "new", "n.txt")
+	head, d := f.edited(t, map[string]any{"file_path": "new/n.txt", "old_string": "", "new_string": "first\n"})
+	if head != "Created "+n || read(t, n) != "first\n" || !strings.Contains(d, "+first") {
+		t.Fatalf("create = %q, %q", head, d)
 	}
 	q := f.write(t, "blank.txt", "")
 	f.readThen(t, "blank.txt")
-	if r := f.call(t, "Edit", map[string]any{"file_path": "blank.txt", "old_string": "", "new_string": "filled\n"}); r["success"] != true || read(t, q) != "filled\n" {
-		t.Fatalf("filling an empty file = %v", r)
+	if head, _ := f.edited(t, map[string]any{"file_path": "blank.txt", "old_string": "", "new_string": "filled\n"}); head != "Edited "+q || read(t, q) != "filled\n" {
+		t.Fatalf("filling an empty file = %q", head)
+	}
+	if r := f.call(t, "Edit", map[string]any{"file_path": "new/m.md", "old_string": "", "new_string": `# Log\n\n- a\n`}); !strings.Contains(str(r, "error"), "write real line breaks") {
+		t.Fatalf("a new file of escapes = %v", r)
+	}
+}
+
+// The chat model's edits, made from Read's escaped view (2026-11-12 to 22):
+// a new table row that began with \n, and a separator sought as \n---\n.
+// The backslashes are plain characters, as a raw argument string carries
+// them.
+func TestEditSaysWhenLineBreaksAreEscapes(t *testing.T) {
+	f := setup(t, nil)
+	table := "# Done\n\n| day | done |\n|---|---|\n| 2026-11-21 (Sat) | the list |\n"
+	p := f.write(t, "done.md", table)
+	f.readThen(t, "done.md")
+	r := f.call(t, "Edit", map[string]any{"file_path": "done.md", "old_string": "| 2026-11-21 (Sat) | the list |",
+		"new_string": `| 2026-11-21 (Sat) | the list |\n| 2026-11-22 (Sun) | the notes |`})
+	if str(r, "error") != `Nothing was changed: new_string has \n escapes where line breaks belong, and done.md has none; write real line breaks.` {
+		t.Fatalf("a row added after an escape = %v", r)
+	}
+	r = f.call(t, "Edit", map[string]any{"file_path": "done.md", "old_string": "|---|---|", "new_string": `|---|---|\n| 2026-11-22 (Sun) | the notes |`})
+	if !strings.Contains(str(r, "error"), "new_string has \\n escapes") || read(t, p) != table {
+		t.Fatalf("the production shape = %v; file %q", r, read(t, p))
+	}
+	// Real line breaks go in.
+	f.edited(t, map[string]any{"file_path": "done.md", "old_string": "| 2026-11-21 (Sat) | the list |",
+		"new_string": "| 2026-11-21 (Sat) | the list |\n| 2026-11-22 (Sun) | the notes |"})
+
+	log := f.write(t, "log.md", "- one\n---\n- two\n")
+	f.readThen(t, "log.md")
+	r = f.call(t, "Edit", map[string]any{"file_path": "log.md", "old_string": `\n---\n`, "new_string": `\n\n---\n\n`})
+	if e := str(r, "error"); !strings.HasPrefix(e, "old_string does not occur in log.md, but it would with its \\n and \\t escapes as the line breaks") ||
+		!strings.Contains(e, "write real line breaks") || read(t, log) != "- one\n---\n- two\n" {
+		t.Fatalf("an escaped separator = %v", r)
+	}
+	r = f.call(t, "Edit", map[string]any{"file_path": "log.md", "old_string": `- one\n---`, "new_string": "- one\n- more\n---"})
+	if !strings.Contains(str(r, "error"), "but it would with its") {
+		t.Fatalf("an escaped old_string beside a real new_string = %v", r)
+	}
+	tsv := f.write(t, "t.tsv", "a\tb\n")
+	f.readThen(t, "t.tsv")
+	if r := f.call(t, "Edit", map[string]any{"file_path": "t.tsv", "old_string": `a\tb`, "new_string": "a\tc"}); !strings.Contains(str(r, "error"), "but it would with its") || read(t, tsv) != "a\tb\n" {
+		t.Fatalf("an escaped tab = %v", r)
+	}
+	if r := f.call(t, "Edit", map[string]any{"file_path": "log.md", "old_string": `\nnothing\n`, "new_string": "x"}); strings.Contains(str(r, "error"), "but it would") {
+		t.Fatalf("escapes that would not match either = %v", r)
+	}
+
+	// Source that holds \n escapes keeps them, in the file and in an edit.
+	src := f.write(t, "m.go", "package m\n\nvar s = \"a\\nb\"\n")
+	f.readThen(t, "m.go")
+	if f.edited(t, map[string]any{"file_path": "m.go", "old_string": `"a\nb"`, "new_string": `"a\nb\nc"`}); read(t, src) != "package m\n\nvar s = \"a\\nb\\nc\"\n" {
+		t.Fatalf("an escape in source = %q", read(t, src))
+	}
+	// A file with no escape yet takes its first only beside a real line
+	// break: on one line it is the shape of the failure.
+	plain := f.write(t, "p.go", "package p\n\nvar s = \"\"\n")
+	f.readThen(t, "p.go")
+	if r := f.call(t, "Edit", map[string]any{"file_path": "p.go", "old_string": `var s = ""`, "new_string": `var s = "x\n"`}); !strings.Contains(str(r, "error"), "new_string has \\n escapes") {
+		t.Fatalf("a first escape on one line = %v", r)
+	}
+	if f.edited(t, map[string]any{"file_path": "p.go", "old_string": `var s = ""`, "new_string": "var s = \"a\\n\"\nvar t = 1"}); read(t, plain) != "package p\n\nvar s = \"a\\n\"\nvar t = 1\n" {
+		t.Fatalf("an escape beside real line breaks = %q", read(t, plain))
+	}
+	if f.edited(t, map[string]any{"file_path": "p.go", "old_string": "var t = 1", "new_string": `var t = "x\n"`}); !strings.Contains(read(t, plain), `var t = "x\n"`) {
+		t.Fatalf("a file that holds an escape takes another: %q", read(t, plain))
 	}
 }
 
@@ -710,129 +900,166 @@ func searchFixture(t *testing.T) *fixture {
 	return f
 }
 
-func paths_(t *testing.T, r map[string]any, key string) []string {
+// listed is a path list's base names, comma-joined, with its notes; a
+// "nothing matched" answer is no names.
+func listed(t *testing.T, text string) (string, []string) {
 	t.Helper()
-	var out []string
-	list, _ := r[key].([]any)
-	for _, e := range list {
-		switch v := e.(type) {
-		case string:
-			out = append(out, filepath.Base(v))
-		case map[string]any:
-			out = append(out, filepath.Base(str(v, "path")))
-		}
+	if text == "No files match." || text == "No matches." {
+		return "", nil
 	}
-	return out
+	list, notes := body(text)
+	var out []string
+	for _, p := range strings.Split(list, "\n") {
+		if !filepath.IsAbs(p) {
+			t.Fatalf("not a path: %q in %q", p, text)
+		}
+		out = append(out, filepath.Base(p))
+	}
+	return strings.Join(out, ","), notes
 }
 
 func TestGlobMatchesPathsNewestFirst(t *testing.T) {
 	f := searchFixture(t)
 	for pattern, want := range map[string]string{
-		"*.go":            "a.go,d.go,c.go", // no slash: any depth, newest first
-		"**/*.go":         "a.go,d.go,c.go",
-		"sub/**/*.go":     "d.go",
-		"sub/*.ts":        "e.ts",
-		"/*.go":           "a.go,c.go", // a leading slash anchors at the root
-		"*.{ts,txt}":      "e.ts,b.txt,many.txt",
-		"sub/**":          "d.go,e.ts",
-		"nothing-here.sh": "",
+		"*.go":        "a.go,d.go,c.go", // no slash: any depth, newest first
+		"**/*.go":     "a.go,d.go,c.go",
+		"sub/**/*.go": "d.go",
+		"sub/*.ts":    "e.ts",
+		"/*.go":       "a.go,c.go", // a leading slash anchors at the root
+		"*.{ts,txt}":  "e.ts,b.txt,many.txt",
+		"sub/**":      "d.go,e.ts",
 	} {
-		r := f.call(t, "Glob", map[string]any{"pattern": pattern})
-		if got := strings.Join(paths_(t, r, "files"), ","); isErr(r) || got != want {
-			t.Errorf("Glob %q = %q, want %q (%v)", pattern, got, want, r)
+		if got, notes := listed(t, f.text(t, "Glob", map[string]any{"pattern": pattern})); got != want || notes != nil {
+			t.Errorf("Glob %q = %q %q, want %q", pattern, got, notes, want)
 		}
 	}
-	if r := f.call(t, "Glob", map[string]any{"pattern": "*.go", "path": "sub"}); strings.Join(paths_(t, r, "files"), ",") != "d.go" {
-		t.Errorf("Glob in path: %v", r)
+	if got := f.text(t, "Glob", map[string]any{"pattern": "nothing-here.sh"}); got != "No files match." {
+		t.Errorf("no match = %q", got)
+	}
+	if got, _ := listed(t, f.text(t, "Glob", map[string]any{"pattern": "*.go", "path": "sub"})); got != "d.go" {
+		t.Errorf("Glob in path: %q", got)
 	}
 	abs := filepath.Join(f.cwd, "sub") + "/**/*.go"
-	if r := f.call(t, "Glob", map[string]any{"pattern": abs}); strings.Join(paths_(t, r, "files"), ",") != "d.go" {
-		t.Errorf("an absolute pattern: %v", r)
+	if got, _ := listed(t, f.text(t, "Glob", map[string]any{"pattern": abs})); got != "d.go" {
+		t.Errorf("an absolute pattern: %q", got)
 	}
-	if r := f.call(t, "Glob", map[string]any{"pattern": "*.txt", "path": "b.txt"}); strings.Join(paths_(t, r, "files"), ",") != "b.txt" {
-		t.Errorf("a path naming a matching file: %v", r)
+	if got, _ := listed(t, f.text(t, "Glob", map[string]any{"pattern": "*.txt", "path": "b.txt"})); got != "b.txt" {
+		t.Errorf("a path naming a matching file: %q", got)
 	}
-	if r := f.call(t, "Glob", map[string]any{"pattern": "*.go", "path": "b.txt"}); isErr(r) || num(r, "total_count") != 0 {
-		t.Errorf("a path naming a file the pattern misses: %v", r)
+	if got := f.text(t, "Glob", map[string]any{"pattern": "*.go", "path": "b.txt"}); got != "No files match." {
+		t.Errorf("a path naming a file the pattern misses: %q", got)
 	}
 	if r := f.call(t, "Glob", map[string]any{"pattern": "x", "path": "no/such/dir"}); !isErr(r) || !strings.Contains(str(r, "error"), "no/such/dir") {
 		t.Errorf("missing path: %v", r)
+	}
+	if r := f.structured(t, "Glob", map[string]any{"pattern": "*.go"}); num(r, "total_count") != 3 || r["truncated"] != false {
+		t.Errorf("a script's glob = %v", r)
+	}
+}
+
+func TestGlobSaysWhenItCutsTheList(t *testing.T) {
+	f := setup(t, nil)
+	for i := range 103 {
+		f.write(t, fmt.Sprintf("f%03d.txt", i), "x\n")
+	}
+	got, notes := listed(t, f.text(t, "Glob", map[string]any{"pattern": "*.txt"}))
+	if strings.Count(got, ",") != 99 || strings.Join(notes, "|") != "[100 of 103 files; narrow the pattern or the path for the rest]" {
+		t.Fatalf("a capped glob = %d names, notes %q", strings.Count(got, ",")+1, notes)
 	}
 }
 
 func TestGrepListsMatchingFilesNewestFirstByDefault(t *testing.T) {
 	f := searchFixture(t)
-	r := f.call(t, "Grep", map[string]any{"pattern": "Hello"})
-	if got := strings.Join(paths_(t, r, "files"), ","); isErr(r) || got != "a.go,d.go" || num(r, "total_count") != 2 {
-		t.Fatalf("files_with_matches = %v", r)
+	grep := func(args map[string]any) string {
+		t.Helper()
+		got, notes := listed(t, f.text(t, "Grep", args))
+		if notes != nil {
+			t.Fatalf("Grep %v noted %q", args, notes)
+		}
+		return got
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "a.go,d.go,e.ts,b.txt" {
-		t.Fatalf("-i = %v", r)
+	if got := grep(map[string]any{"pattern": "Hello"}); got != "a.go,d.go" {
+		t.Fatalf("files_with_matches = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "glob": "*.txt"})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "b.txt" {
-		t.Fatalf("glob = %v", r)
+	if got := grep(map[string]any{"pattern": "hello", "-i": true}); got != "a.go,d.go,e.ts,b.txt" {
+		t.Fatalf("-i = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "glob": "sub/**/*.go"})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "d.go" {
-		t.Fatalf("a path glob = %v", r)
+	if got := grep(map[string]any{"pattern": "hello", "-i": true, "glob": "*.txt"}); got != "b.txt" {
+		t.Fatalf("glob = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "glob": "!sub/**"})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "a.go,b.txt" {
-		t.Fatalf("a negated path glob = %v", r)
+	if got := grep(map[string]any{"pattern": "hello", "-i": true, "glob": "sub/**/*.go"}); got != "d.go" {
+		t.Fatalf("a path glob = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "glob": "!*.go"})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "e.ts,b.txt" {
-		t.Fatalf("a negated glob = %v", r)
+	if got := grep(map[string]any{"pattern": "hello", "-i": true, "glob": "!sub/**"}); got != "a.go,b.txt" {
+		t.Fatalf("a negated path glob = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "package", "type": "go"})
-	if got := strings.Join(paths_(t, r, "files"), ","); got != "a.go,d.go,c.go" {
-		t.Fatalf("type = %v", r)
+	if got := grep(map[string]any{"pattern": "hello", "-i": true, "glob": "!*.go"}); got != "e.ts,b.txt" {
+		t.Fatalf("a negated glob = %q", got)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "head_limit": 2})
-	if got := paths_(t, r, "files"); len(got) != 2 || r["truncated"] != true || num(r, "total_count") != 4 {
-		t.Fatalf("head_limit = %v", r)
+	if got := grep(map[string]any{"pattern": "package", "type": "go"}); got != "a.go,d.go,c.go" {
+		t.Fatalf("type = %q", got)
 	}
-	if r := f.call(t, "Grep", map[string]any{"pattern": "nothing matches this"}); isErr(r) || num(r, "total_count") != 0 {
-		t.Fatalf("no match = %v", r)
+	got, notes := listed(t, f.text(t, "Grep", map[string]any{"pattern": "hello", "-i": true, "head_limit": 2}))
+	if got != "a.go,d.go" || strings.Join(notes, "|") != "[2 of 4 files; raise head_limit for the rest]" {
+		t.Fatalf("head_limit = %q %q", got, notes)
+	}
+	if got := f.text(t, "Grep", map[string]any{"pattern": "nothing matches this"}); got != "No matches." {
+		t.Fatalf("no match = %q", got)
 	}
 	if r := f.call(t, "Grep", map[string]any{"pattern": "x", "output_mode": "files_only"}); !isErr(r) {
 		t.Fatalf("an output_mode that is not one: %v", r)
+	}
+	if r := f.structured(t, "Grep", map[string]any{"pattern": "Hello"}); num(r, "total_count") != 2 {
+		t.Fatalf("a script's grep = %v", r)
 	}
 }
 
 func TestGrepContentAndContext(t *testing.T) {
 	f := searchFixture(t)
 	mt := filepath.Join(f.cwd, "many.txt")
-	r := f.call(t, "Grep", map[string]any{"pattern": "hit [12]", "output_mode": "content"})
-	if c := str(r, "content"); isErr(r) || c != mt+":1:hit 1\n"+mt+":3:hit 2" || num(r, "matches") != 2 {
-		t.Fatalf("content = %v", r)
+	grep := func(args map[string]any) string {
+		t.Helper()
+		args["output_mode"] = "content"
+		return f.text(t, "Grep", args)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hit 1", "output_mode": "content", "path": "many.txt", "-A": 1})
-	if c := str(r, "content"); c != "1:hit 1\n2-miss" {
+	if c := grep(map[string]any{"pattern": "hit [12]"}); c != mt+":1:hit 1\n"+mt+":3:hit 2" {
+		t.Fatalf("content = %q", c)
+	}
+	if c := grep(map[string]any{"pattern": "hit 1", "path": "many.txt", "-A": 1}); c != "1:hit 1\n2-miss" {
 		t.Fatalf("-A in one file = %q", c)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hit [25]", "output_mode": "content", "path": "many.txt", "-B": 1, "-n": false})
-	if c := str(r, "content"); c != "miss\nhit 2\n--\nhit 4\nhit 5" {
+	if c := grep(map[string]any{"pattern": "hit [25]", "path": "many.txt", "-B": 1, "-n": false}); c != "miss\nhit 2\n--\nhit 4\nhit 5" {
 		t.Fatalf("-B without numbers = %q", c)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "miss", "output_mode": "content", "path": "many.txt", "-C": 1})
-	if c := str(r, "content"); c != "1-hit 1\n2:miss\n3-hit 2" {
+	if c := grep(map[string]any{"pattern": "miss", "path": "many.txt", "-C": 1}); c != "1-hit 1\n2:miss\n3-hit 2" {
 		t.Fatalf("-C = %q", c)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "content", "path": "many.txt", "head_limit": 2})
-	if c := str(r, "content"); c != "1:hit 1\n3:hit 2" || r["truncated"] != true || num(r, "matches") != 5 {
-		t.Fatalf("head_limit = %v", r)
+	if c := grep(map[string]any{"pattern": "hit", "path": "many.txt", "head_limit": 2}); c != "1:hit 1\n3:hit 2\n[2 of 5 lines; raise head_limit for the rest]" {
+		t.Fatalf("head_limit = %q", c)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": `1\nmiss`, "output_mode": "content", "path": "many.txt", "multiline": true})
-	if c := str(r, "content"); c != "1:hit 1\n2:miss" {
-		t.Fatalf("multiline = %q (%v)", c, r)
+	if c := grep(map[string]any{"pattern": `1\nmiss`, "path": "many.txt", "multiline": true}); c != "1:hit 1\n2:miss" {
+		t.Fatalf("multiline = %q", c)
 	}
-	r = f.call(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "count"})
+	if c := grep(map[string]any{"pattern": "nothing matches this"}); c != "No matches." {
+		t.Fatalf("no match = %q", c)
+	}
+	if c := f.text(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "count"}); c != mt+":5" {
+		t.Fatalf("count = %q", c)
+	}
+	if c := f.text(t, "Grep", map[string]any{"pattern": "(?i)hello", "output_mode": "count", "head_limit": 1}); !strings.HasSuffix(c, ":1\n[1 of 4 files; raise head_limit for the rest]") {
+		t.Fatalf("a cut count = %q", c)
+	}
+	if c := f.text(t, "Grep", map[string]any{"pattern": "nothing matches this", "output_mode": "count"}); c != "No matches." {
+		t.Fatalf("no count = %q", c)
+	}
+	r := f.structured(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "count"})
 	counts, _ := r["counts"].([]any)
 	if len(counts) != 1 || num(counts[0].(map[string]any), "count") != 5 || num(r, "total_matches") != 5 {
-		t.Fatalf("count = %v", r)
+		t.Fatalf("a script's count = %v", r)
+	}
+	if r := f.structured(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "content", "path": "many.txt", "head_limit": 2}); str(r, "content") != "1:hit 1\n3:hit 2" ||
+		r["truncated"] != true || num(r, "matches") != 5 {
+		t.Fatalf("a script's content = %v", r)
 	}
 }
 
@@ -852,14 +1079,23 @@ func sorted(s []string) []string {
 
 func TestBashOutputAndExitCode(t *testing.T) {
 	f := setup(t, nil)
-	if r := f.call(t, "Bash", map[string]any{"command": "echo hi", "description": "Say hi"}); str(r, "output") != "hi" || num(r, "exit_code") != 0 {
-		t.Fatalf("echo: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": "echo hi", "description": "Say hi"}); got != "hi" {
+		t.Fatalf("echo: %q", got)
 	}
-	if r := f.call(t, "Bash", map[string]any{"command": "exit 3"}); num(r, "exit_code") != 3 {
-		t.Fatalf("exit 3: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": "printf 'a\\tb\\n'; echo two; exit 3"}); got != "a\tb\ntwo\n[exit code 3]" {
+		t.Fatalf("exit 3: %q", got)
 	}
-	if r := f.call(t, "Bash", map[string]any{"command": "echo oops 1>&2"}); !strings.Contains(str(r, "output"), "oops") {
-		t.Fatalf("stderr must be merged into output: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": "exit 3"}); got != "[exit code 3]" {
+		t.Fatalf("exit 3 with no output: %q", got)
+	}
+	if got := f.text(t, "Bash", map[string]any{"command": "true"}); got != "[no output]" {
+		t.Fatalf("no output at all: %q", got)
+	}
+	if got := f.text(t, "Bash", map[string]any{"command": "echo oops 1>&2"}); got != "oops" {
+		t.Fatalf("stderr must be merged into output: %q", got)
+	}
+	if r := f.structured(t, "Bash", map[string]any{"command": "echo hi; exit 3"}); str(r, "output") != "hi" || num(r, "exit_code") != 3 {
+		t.Fatalf("a script's command: %v", r)
 	}
 }
 
@@ -868,29 +1104,38 @@ func TestBashCwdAndExportsPersist(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.cwd, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := f.call(t, "Bash", map[string]any{"command": "cd sub"})
+	got := f.text(t, "Bash", map[string]any{"command": "cd sub"})
 	sub := filepath.Join(f.cwd, "sub")
-	if str(r, "cwd") != sub || f.env.State.Cwd() != sub {
-		t.Fatalf("cd: result %v, state cwd %q", r, f.env.State.Cwd())
+	if got != "[working directory: "+sub+"]" || f.env.State.Cwd() != sub {
+		t.Fatalf("cd: result %q, state cwd %q", got, f.env.State.Cwd())
 	}
-	if r := f.call(t, "Bash", map[string]any{"command": "pwd"}); str(r, "output") != sub {
-		t.Fatalf("pwd after cd: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": "pwd"}); got != sub {
+		t.Fatalf("pwd after cd: %q", got)
 	}
-	f.call(t, "Bash", map[string]any{"command": "export SOA_T=kept; NOT_EXPORTED=1"})
-	if r := f.call(t, "Bash", map[string]any{"command": `echo "[$SOA_T][$NOT_EXPORTED]"`}); str(r, "output") != "[kept][]" {
-		t.Fatalf("exports must persist, plain variables must not: %v", r)
+	f.text(t, "Bash", map[string]any{"command": "export SOA_T=kept; NOT_EXPORTED=1"})
+	if got := f.text(t, "Bash", map[string]any{"command": `echo "[$SOA_T][$NOT_EXPORTED]"`}); got != "[kept][]" {
+		t.Fatalf("exports must persist, plain variables must not: %q", got)
+	}
+	if got := f.text(t, "Bash", map[string]any{"command": "echo up; cd ..; false"}); got != "up\n[exit code 1]\n[working directory: "+f.cwd+"]" {
+		t.Fatalf("a cd and a failure: %q", got)
+	}
+	if r := f.structured(t, "Bash", map[string]any{"command": "cd sub"}); str(r, "cwd") != sub {
+		t.Fatalf("a script's cd: %v", r)
 	}
 }
 
 func TestBashTimeoutsAreMilliseconds(t *testing.T) {
 	f := setup(t, nil)
 	start := time.Now()
-	r := f.call(t, "Bash", map[string]any{"command": "sleep 30", "timeout": 500})
-	if num(r, "exit_code") != 124 || !strings.Contains(str(r, "output"), "timed out after 500ms") || time.Since(start) > 10*time.Second {
-		t.Fatalf("timeout: %v after %v", r, time.Since(start))
+	got := f.text(t, "Bash", map[string]any{"command": "echo before; sleep 30", "timeout": 500})
+	if got != "before\n[command timed out after 500ms; exit code 124]" || time.Since(start) > 10*time.Second {
+		t.Fatalf("timeout: %q after %v", got, time.Since(start))
 	}
-	if r := f.call(t, "Bash", map[string]any{"command": "sleep 0.2; echo done", "timeout": 5000}); str(r, "output") != "done" {
-		t.Fatalf("a command within its timeout: %v", r)
+	if r := f.structured(t, "Bash", map[string]any{"command": "sleep 30", "timeout": 300}); num(r, "exit_code") != 124 || str(r, "output") != "[command timed out after 300ms]" {
+		t.Fatalf("a script's timeout: %v", r)
+	}
+	if got := f.text(t, "Bash", map[string]any{"command": "sleep 0.2; echo done", "timeout": 5000}); got != "done" {
+		t.Fatalf("a command within its timeout: %q", got)
 	}
 	if r := f.call(t, "Bash", map[string]any{"command": "true", "timeout": 0}); !isErr(r) {
 		t.Fatalf("timeout 0: %v", r)
@@ -905,17 +1150,16 @@ func TestBashInterrupt(t *testing.T) {
 	c, cancel := context.WithCancel(ctx)
 	time.AfterFunc(200*time.Millisecond, cancel)
 	start := time.Now()
-	r := f.callCtx(t, c, "Bash", map[string]any{"command": "sleep 30"})
-	if num(r, "exit_code") != 130 || !strings.Contains(str(r, "output"), "interrupted") || time.Since(start) > 10*time.Second {
-		t.Fatalf("interrupt: %v after %v", r, time.Since(start))
+	got := f.textCtx(t, c, "Bash", map[string]any{"command": "sleep 30"})
+	if got != "[command interrupted; exit code 130]" || time.Since(start) > 10*time.Second {
+		t.Fatalf("interrupt: %q after %v", got, time.Since(start))
 	}
 }
 
 func TestBashTruncatesHugeOutputKeepingHeadAndTail(t *testing.T) {
 	f := setup(t, nil)
-	r := f.call(t, "Bash", map[string]any{"command": `printf 'START'; head -c 200000 /dev/zero | tr '\0' a; printf 'END'`})
-	out := str(r, "output")
-	if len(out) > 52_000 || !strings.Contains(out, "output cut") || !strings.HasPrefix(out, "START") || !strings.HasSuffix(out, "END") {
+	out := f.text(t, "Bash", map[string]any{"command": `printf 'START'; head -c 200000 /dev/zero | tr '\0' a; printf 'END'`})
+	if len(out) > 52_000 || !strings.Contains(out, "\n... [output cut: ") || !strings.HasPrefix(out, "START") || !strings.HasSuffix(out, "END") {
 		t.Fatalf("truncated output: %d chars, starts %q, ends %q", len(out), out[:min(10, len(out))], out[max(0, len(out)-10):])
 	}
 }
@@ -923,8 +1167,8 @@ func TestBashTruncatesHugeOutputKeepingHeadAndTail(t *testing.T) {
 func TestBashStdinIsEmpty(t *testing.T) {
 	f := setup(t, nil)
 	start := time.Now()
-	if r := f.call(t, "Bash", map[string]any{"command": `read x; echo "[$x]"`, "timeout": 10_000}); str(r, "output") != "[]" || time.Since(start) > 5*time.Second {
-		t.Fatalf("stdin: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": `read x; echo "[$x]"`, "timeout": 10_000}); got != "[]" || time.Since(start) > 5*time.Second {
+		t.Fatalf("stdin: %q", got)
 	}
 }
 
@@ -955,7 +1199,7 @@ func TestBashGoesThroughTheGate(t *testing.T) {
 		asked = append(asked, req)
 		return approval.Once, nil
 	}, nil)
-	f.call(t, "Bash", map[string]any{"command": "rm -r victim"})
+	f.text(t, "Bash", map[string]any{"command": "rm -r victim"})
 	if len(asked) != 1 || asked[0].Subject != "rm -r victim" {
 		t.Fatalf("approver asked %+v", asked)
 	}
@@ -967,25 +1211,25 @@ func TestBashGoesThroughTheGate(t *testing.T) {
 func TestBashDoesNotWaitForAGrandchildHoldingThePipe(t *testing.T) {
 	f := setup(t, nil)
 	start := time.Now()
-	r := f.call(t, "Bash", map[string]any{"command": "bash -c 'sleep 30 &'; echo done", "timeout": 60_000})
-	if !strings.Contains(str(r, "output"), "done") || time.Since(start) > 10*time.Second {
-		t.Fatalf("a leftover child holding stdout must not hang the call: %v after %v", r, time.Since(start))
+	got := f.text(t, "Bash", map[string]any{"command": "bash -c 'sleep 30 &'; echo done", "timeout": 60_000})
+	if !strings.Contains(got, "done") || time.Since(start) > 10*time.Second {
+		t.Fatalf("a leftover child holding stdout must not hang the call: %q after %v", got, time.Since(start))
 	}
 }
 
 func TestCommandsRunWithTheCommandHome(t *testing.T) {
 	f := setup(t, approval.NewGate(approval.Yolo, nil, nil))
-	if r := f.call(t, "Bash", map[string]any{"command": "echo \"home=$HOME\""}); !strings.Contains(str(r, "output"), "home="+os.Getenv("HOME")) {
-		t.Fatalf("without CommandHome HOME is the daemon's: %v", r)
+	if got := f.text(t, "Bash", map[string]any{"command": "echo \"home=$HOME\""}); !strings.Contains(got, "home="+os.Getenv("HOME")) {
+		t.Fatalf("without CommandHome HOME is the daemon's: %q", got)
 	}
 	// A session's CommandHome is fixed for its life (its environment
 	// snapshot keeps HOME from the first command), so a fresh one.
 	g := setup(t, approval.NewGate(approval.Yolo, nil, nil))
 	g.env.CommandHome = g.cwd
-	if r := g.call(t, "Bash", map[string]any{"command": "echo \"home=$HOME\""}); !strings.Contains(str(r, "output"), "home="+g.cwd) {
-		t.Fatalf("with CommandHome: %v", r)
+	if got := g.text(t, "Bash", map[string]any{"command": "echo \"home=$HOME\""}); !strings.Contains(got, "home="+g.cwd) {
+		t.Fatalf("with CommandHome: %q", got)
 	}
-	if r := g.call(t, "Bash", map[string]any{"command": "cd /tmp && echo \"home=$HOME\""}); !strings.Contains(str(r, "output"), "home="+g.cwd) {
-		t.Fatalf("HOME followed a cd (it stays the working directory): %v", r)
+	if got := g.text(t, "Bash", map[string]any{"command": "cd /tmp && echo \"home=$HOME\""}); !strings.Contains(got, "home="+g.cwd) {
+		t.Fatalf("HOME followed a cd (it stays the working directory): %q", got)
 	}
 }

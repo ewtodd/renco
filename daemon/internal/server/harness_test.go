@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -508,6 +509,18 @@ func call(id, name, args string) fakellm.ToolCall {
 func bashCall(id, command string) fakellm.ToolCall {
 	b, _ := json.Marshal(map[string]any{"command": command})
 	return call(id, "Bash", string(b))
+}
+
+var startedPID = regexp.MustCompile(`^Started in the background as bash_[0-9a-f]+ \(pid ([0-9]+)\)\.`)
+
+// bgPID is the pid a background Bash start names, 0 for another result.
+func bgPID(result string) int {
+	m := startedPID.FindStringSubmatch(result)
+	if m == nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(m[1])
+	return pid
 }
 
 // waitUntil polls cond until it holds or the wait runs out.

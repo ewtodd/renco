@@ -21,7 +21,7 @@ func (editTool) Schema() provider.Tool {
 			"old_string must start and end on a word boundary: a match that cuts a longer word is refused (take the whole word, or more of the line). " +
 			"Copy old_string from the file's text, without the line numbers Read puts in front of each line. " +
 			"When nothing matches exactly, a match that differs only in indentation or runs of spaces is accepted. " +
-			"An empty old_string creates a file that does not exist yet. The reply is a unified diff of the change.",
+			"An empty old_string creates a file that does not exist yet. The reply names the file, then shows a unified diff of the change.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -70,7 +70,10 @@ func (editTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 		if a.OldString != "" {
 			return jsonResult(map[string]any{"error": "No such file: " + path, "similar_files": similarFiles(env, abs)})
 		}
-		return writeEdit(ctx, env, abs, path, check.Protected, "", a.NewString)
+		if why := echoRefusal(a.NewString); why != "" {
+			return errorResult(why), nil
+		}
+		return writeEdit(ctx, env, abs, path, check.Protected, true, "", a.NewString)
 	}
 	if err != nil {
 		return errorResult("cannot read " + path + ": " + err.Error()), nil
@@ -91,7 +94,13 @@ func (editTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 			return errorResult(path + " already has content, and an empty old_string only creates a new file or fills an empty one. " +
 				"Give the text to replace as old_string, or replace the whole file with Write."), nil
 		}
-		return writeEdit(ctx, env, abs, path, check.Protected, text, a.NewString)
+		if why := echoRefusal(a.NewString); why != "" {
+			return errorResult(why), nil
+		}
+		return writeEdit(ctx, env, abs, path, check.Protected, false, text, a.NewString)
+	}
+	if escapedNew(text, a.OldString, a.NewString) {
+		return errorResult(fmt.Sprintf(`Nothing was changed: new_string has \n escapes where line breaks belong, and %s has none; write real line breaks.`, path)), nil
 	}
 
 	spans, strategy, unsafeLine := findMatches(text, a.OldString)
@@ -101,7 +110,12 @@ func (editTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 		}
 		// An already-applied edit is a no-op success.
 		if len(a.NewString) >= 8 && strings.Contains(text, a.NewString) {
-			return jsonResult(map[string]any{"success": true, "no_change": true, "resolved_path": abs})
+			return textResult(env, fmt.Sprintf("No change: %s already holds new_string, so this edit was made before.", abs),
+				map[string]any{"success": true, "no_change": true, "resolved_path": abs})
+		}
+		if unescapedMatch(text, a.OldString) {
+			return errorResult(fmt.Sprintf(`old_string does not occur in %s, but it would with its \n and \t escapes as the line breaks and tabs they stand for; `+
+				"write real line breaks and tabs in old_string, and in new_string too", path)), nil
 		}
 		return errorResult(fmt.Sprintf("old_string does not occur in %s (%s)", path, strategyHint())), nil
 	}
@@ -116,12 +130,30 @@ func (editTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 	if len(spans) > 1 && a.ReplaceAll && strategy != "exact" {
 		return errorResult("replace_all needs an exact match; this one only matched loosely, so add context and replace a single block"), nil
 	}
-	return writeEdit(ctx, env, abs, path, check.Protected, text, applySpans(text, spans, a.NewString, a.OldString, strategy))
+	return writeEdit(ctx, env, abs, path, check.Protected, false, text, applySpans(text, spans, a.NewString, a.OldString, strategy))
+}
+
+// escapedNew says whether new_string holds \n escapes where line breaks
+// belong: escapes and no real line break, in a file whose text and
+// old_string hold no \n escape that new_string could be keeping.
+func escapedNew(text, old, new string) bool {
+	return strings.Contains(new, `\n`) && !strings.Contains(new, "\n") &&
+		!strings.Contains(text, `\n`) && !strings.Contains(old, `\n`)
+}
+
+var breakEscapes = strings.NewReplacer(`\n`, "\n", `\t`, "\t")
+
+// unescapedMatch says whether old, which does not occur in text, would
+// with its \n and \t escapes turned into the line breaks and tabs they
+// stand for. Without escapes it is old itself, so it still does not.
+func unescapedMatch(text, old string) bool {
+	spans, _, bad := findMatches(text, breakEscapes.Replace(old))
+	return len(spans) > 0 || bad > 0
 }
 
 // writeEdit asks the gate, then replaces old (the file's text, "" for a new
-// file) with text and answers with the diff.
-func writeEdit(ctx context.Context, env *Env, abs, path string, protected bool, old, text string) (string, error) {
+// file, which created says it is) with text and answers with the diff.
+func writeEdit(ctx context.Context, env *Env, abs, path string, protected, created bool, old, text string) (string, error) {
 	if v := env.Gate.Write(ctx, abs, protected); !v.Allowed {
 		return errorResult(v.Message), nil
 	}
@@ -135,11 +167,16 @@ func writeEdit(ctx context.Context, env *Env, abs, path string, protected bool, 
 		"diff":          diff,
 		"resolved_path": abs,
 	}
+	out := "Edited " + abs + "\n" + strings.TrimRight(diff, "\n")
+	if created {
+		out = "Created " + abs + "\n" + strings.TrimRight(diff, "\n")
+	}
 	if report := edit.Finish(ctx, text); report != "" {
 		result["lsp_diagnostics"] = report
+		out += "\n\n" + report
 	}
 	stampWritten(env, abs, text)
-	return jsonResult(result)
+	return textResult(env, out, result)
 }
 
 func strategyHint() string {
@@ -180,9 +217,8 @@ func findMatches(text, old string) ([]span, string, int) {
 	return nil, "none", 0
 }
 
-// wordSafeSpans keeps the spans that start and end on a word boundary (the
-// neighbor of each end is not a letter, digit or underscore), returning the
-// first line number of a span that is not.
+// wordSafeSpans keeps the spans that start and end on a word boundary,
+// returning the first line number of a span that is not.
 func wordSafeSpans(text string, spans []span) ([]span, int) {
 	var out []span
 	bad := 0
@@ -198,12 +234,15 @@ func wordSafeSpans(text string, spans []span) ([]span, int) {
 	return out, bad
 }
 
-// boundsWord reports whether sp starts and ends at a word boundary.
+// boundsWord reports whether sp starts and ends at a word boundary: neither
+// end falls between two letters, digits or underscores. A span that starts
+// or ends with a line break or punctuation cuts no word, whatever is beside
+// it ("\n---\n" after a line ending in a word).
 func boundsWord(text string, sp span) bool {
-	if sp.start > 0 && isWordByte(text[sp.start-1]) {
+	if sp.start > 0 && isWordByte(text[sp.start-1]) && isWordByte(text[sp.start]) {
 		return false
 	}
-	if sp.end < len(text) && isWordByte(text[sp.end]) {
+	if sp.end < len(text) && isWordByte(text[sp.end-1]) && isWordByte(text[sp.end]) {
 		return false
 	}
 	return true

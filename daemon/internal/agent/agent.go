@@ -888,6 +888,7 @@ func (s *Session) runToolCalls(ctx context.Context, stopped func() bool, calls [
 		env.Call = func(ctx context.Context, name string, args json.RawMessage) string {
 			inner := env
 			inner.CallID = call.ID
+			inner.Structured = true
 			return s.runOneCall(ctx, &inner, provider.ToolCall{ID: call.ID, Function: provider.FunctionCall{Name: name, Arguments: string(args)}}, maxChars)
 		}
 		emit(Event{Kind: "tool.start", Tool: call.Function.Name, CallID: call.ID, Text: string(call.Function.Arguments)})

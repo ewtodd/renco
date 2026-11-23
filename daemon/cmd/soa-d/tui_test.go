@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,10 +175,7 @@ func TestTheDaemonCannotGainPrivileges(t *testing.T) {
 			t.Fatal("no tool result")
 		}
 	}
-	var out struct {
-		Output string `json:"output"`
-	}
-	if err := json.Unmarshal([]byte(result), &out); err != nil || strings.TrimSpace(out.Output) != "NoNewPrivs:\t1" {
+	if result != "NoNewPrivs:\t1" {
 		t.Fatalf("a command the daemon ran could gain privileges: %s", result)
 	}
 }

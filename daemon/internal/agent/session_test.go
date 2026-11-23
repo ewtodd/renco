@@ -7,6 +7,8 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +27,19 @@ func storedResult(t *testing.T, content string) map[string]any {
 	return m
 }
 
+var startedPID = regexp.MustCompile(`^Started in the background as bash_[0-9a-f]+ \(pid ([0-9]+)\)\.`)
+
+// bgPID is the pid a background start names.
+func bgPID(t *testing.T, content string) int {
+	t.Helper()
+	m := startedPID.FindStringSubmatch(content)
+	if m == nil {
+		t.Fatalf("tool row %q is no background start", content)
+	}
+	pid, _ := strconv.Atoi(m[1])
+	return pid
+}
+
 func TestClosingASessionKillsItsBackgroundProcesses(t *testing.T) {
 	st := newStore(t)
 	fake := fakellm.New(t,
@@ -34,7 +49,7 @@ func TestClosingASessionKillsItsBackgroundProcesses(t *testing.T) {
 	s, _ := toolRunner(t, st, fake, tools.Builtin()...).NewSession(ctx, "interactive", t.TempDir())
 	send(t, s, "start something")
 	stored, _ := st.Messages(ctx, s.ID())
-	pid := int(storedResult(t, stored[2].Content)["pid"].(float64))
+	pid := bgPID(t, stored[2].Content)
 	if syscall.Kill(pid, 0) != nil {
 		t.Fatal("the background process should be running")
 	}
@@ -105,7 +120,7 @@ func TestWithoutAsyncDeliveryTheResultSaysToCheck(t *testing.T) {
 	defer s.Close()
 	send(t, s, "go")
 	stored, _ := st.Messages(ctx, s.ID())
-	if note, _ := storedResult(t, stored[2].Content)["note"].(string); !strings.Contains(note, "check on it with BashOutput") {
+	if !strings.Contains(stored[2].Content, "check on it with BashOutput") {
 		t.Fatalf("result = %s", stored[2].Content)
 	}
 }

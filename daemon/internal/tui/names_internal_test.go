@@ -1,6 +1,10 @@
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // Stored sessions carry calls under the tools' old names and arguments; their
 // rows read as sensibly as the new ones.
@@ -59,5 +63,45 @@ func TestTheSidebarReadsOldAndNewTodoResults(t *testing.T) {
 	m.setTodos(`{"todos":[{"id":"1","content":"old item","status":"cancelled"}],"summary":{"total":1}}`)
 	if len(m.todos) != 1 || m.todos[0].Content != "old item" || m.todos[0].Status != "cancelled" {
 		t.Fatalf("old todo result: %+v", m.todos)
+	}
+}
+
+// An expanded row shows a text tool's result with real line breaks, whether
+// it was stored as text or, before 2026-11-22, as a JSON object.
+func TestExpandedRowsShowTextAndTheObjectsBeforeIt(t *testing.T) {
+	for _, c := range []struct{ name, result, shown string }{
+		{"Read", "     1\t# Log\n     2\t- a", "     1\t# Log\n     2\t- a"},
+		{"Read", `{"content":"     1\t# Log\n     2\t- a","total_lines":2,"truncated":false}`, "     1\t# Log\n     2\t- a"},
+		{"read_file", `{"content":"1|# Log\n2|- a"}`, "1|# Log\n2|- a"},
+		{"Bash", "FAIL\n[exit code 1]", "FAIL\n[exit code 1]"},
+		{"Bash", `{"output":"FAIL","exit_code":1}`, "FAIL\n[exit code 1]"},
+		{"terminal", `{"output":"ok","exit_code":0}`, "ok"},
+		{"BashOutput", `{"bash_id":"bash_ab","status":"running","output":"one\ntwo"}`, "one\ntwo"},
+		{"Edit", `{"success":true,"diff":"--- a/a.go\n+++ b/a.go","resolved_path":"/x/a.go"}`, "--- a/a.go\n+++ b/a.go"},
+		{"Glob", `{"files":["/x/a.go","/x/b.go"],"total_count":2,"truncated":false}`, "/x/a.go\n/x/b.go"},
+		{"Grep", `{"counts":[{"path":"/x/a.go","count":3}],"total_matches":3,"files":1,"truncated":false}`, "/x/a.go:3"},
+		{"Grep", `{"content":"a.go:1:x","matches":1,"truncated":false}`, "a.go:1:x"},
+		{"Bash", `{"a": 1}`, `{"a": 1}`},
+		{"Read", `{"error":"No such file: a.go","similar_files":["b.go"]}`, `{"error":"No such file: a.go","similar_files":["b.go"]}`},
+		{"Bash", `{"error":"BLOCKED: rm -r x","status":"blocked","exit_code":-1,"output":""}`, `{"error":"BLOCKED: rm -r x","status":"blocked","exit_code":-1,"output":""}`},
+		{"TodoWrite", `{"todos":[{"content":"a"}]}`, `{"todos":[{"content":"a"}]}`},
+		{"memory", `{"success":true,"content":"x"}`, `{"success":true,"content":"x"}`},
+	} {
+		if got := shownResult(c.name, c.result); got != c.shown {
+			t.Errorf("%s %q shows %q, want %q", c.name, c.result, got, c.shown)
+		}
+	}
+}
+
+// The expanded row itself draws a stored object's text, one line per line.
+func TestAnExpandedRowDrawsTheTextOfAnOldResult(t *testing.T) {
+	b := &block{kind: bkTool, name: "Read", label: "a.md", expanded: true,
+		output: `{"content":"     1\t# Log\n     2\t- a","total_lines":2,"truncated":false}`}
+	var rows []string
+	for _, l := range b.drawTool(80, markdownTheme(), time.Now(), 0) {
+		rows = append(rows, strings.TrimRight(stripANSI(l), " "))
+	}
+	if got := strings.Join(rows[1:], "\n"); got != "         1    # Log\n         2    - a" {
+		t.Fatalf("the expanded rows:\n%s", strings.Join(rows, "\n"))
 	}
 }

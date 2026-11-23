@@ -1177,11 +1177,7 @@ func TestPhysicsDataIsReadableAtTheNamedAndTheResolvedPath(t *testing.T) {
 	e.final(str(w, "id"))
 	wr := e.requests(workerMark)
 	res := e.toolResults(wr[1])
-	var term struct {
-		Output string `json:"output"`
-	}
-	_ = json.Unmarshal([]byte(res["w1"]), &term)
-	if strings.Count(term.Output, "DATA") != 2 || strings.Count(term.Output, "rc=1") != 2 {
+	if strings.Count(res["w1"], "DATA") != 2 || strings.Count(res["w1"], "rc=1") != 2 {
 		t.Errorf("Bash at both paths: %q", res["w1"])
 	}
 	for _, id := range []string{"w2", "w3"} {

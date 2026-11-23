@@ -145,7 +145,7 @@ func TestSharedFoldersReachChatsAndSignalJobs(t *testing.T) {
 	if sys := systemPrompt(t, fake, 0); !strings.Contains(sys, "reach only your notes folder and the shared folder "+shared+", which") {
 		t.Fatalf("the chat's prompt does not name the shared folder:\n%.1200s", sys)
 	}
-	if res := toolResult(t, fake, "s1"); !strings.Contains(str(res, "content"), "leg day") {
+	if res := resultText(t, fake, "s1"); res != "     1\tleg day" {
 		t.Fatalf("reading the shared folder: %v", res)
 	}
 	if b, err := os.ReadFile(filepath.Join(shared, "workouts", "rows.md")); err != nil || string(b) != "rows 3x10" {
@@ -162,7 +162,7 @@ func TestSharedFoldersReachChatsAndSignalJobs(t *testing.T) {
 	writeJobs(t, r.h.home, cronJob("ccccccccccc1", "Workout", "the workout job", map[string]any{"deliver": "origin", "origin": origin}))
 	done, _ := signal.Format(cron.Frame("Workout", "ccccccccccc1", "Legs were last."))
 	r.reply(sigGroup, done)
-	if res := toolResult(t, fake, "j1"); !strings.Contains(str(res, "content"), "leg day") {
+	if res := resultText(t, fake, "j1"); res != "     1\tleg day" {
 		t.Fatalf("a Signal job reading the shared folder: %v", res)
 	}
 }

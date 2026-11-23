@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -99,6 +100,50 @@ func IsError(tool, result string) bool {
 	default:
 		return true
 	}
+}
+
+// bashStatus is the bracketed line after a Bash command's output when it did
+// not exit 0: "[exit code 3]", or "[command timed out after 3s; exit code
+// 124]" for one that was stopped.
+var bashStatus = regexp.MustCompile(`^\[(?:(command [^;\]]+); )?exit code (-?[0-9]+)\]$`)
+
+// BashResult is a Bash result's output and exit code, in either shape it is
+// stored in. A JSON object ({"output", "exit_code"}, as Bash answered before
+// its results became text, or a failure) gives its fields, and a nil code
+// when it has none. Text gives the command's output and the code its status
+// line names, 0 when there is none; the working-directory line is dropped,
+// and a stopped command keeps "[command timed out after 3s]" as its last
+// line of output, where the object had it.
+func BashResult(result string) (output string, exitCode *int) {
+	var r struct {
+		Error    any     `json:"error"`
+		Output   *string `json:"output"`
+		ExitCode *int    `json:"exit_code"`
+	}
+	if json.Unmarshal([]byte(result), &r) == nil && (r.Error != nil || r.Output != nil || r.ExitCode != nil) {
+		if r.Output == nil {
+			return "", r.ExitCode
+		}
+		return strings.TrimRight(*r.Output, "\n"), r.ExitCode
+	}
+	lines := strings.Split(strings.TrimRight(result, "\n"), "\n")
+	if n := len(lines); strings.HasPrefix(lines[n-1], "[working directory: ") && strings.HasSuffix(lines[n-1], "]") {
+		lines = lines[:n-1]
+	}
+	code := 0
+	if n := len(lines); n > 0 {
+		if m := bashStatus.FindStringSubmatch(lines[n-1]); m != nil {
+			code, _ = strconv.Atoi(m[2])
+			lines = lines[:n-1]
+			if m[1] != "" {
+				lines = append(lines, "["+m[1]+"]")
+			}
+		}
+	}
+	if len(lines) == 1 && lines[0] == "[no output]" {
+		lines = nil
+	}
+	return strings.Join(lines, "\n"), &code
 }
 
 // taskLabel is a Task call's row: "<Agent> Task — <description>", with

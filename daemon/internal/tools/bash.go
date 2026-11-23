@@ -32,6 +32,8 @@ func (bashTool) Schema() provider.Tool {
 		Name: "Bash",
 		Description: "Run a command with bash, in the session's working directory. The shell's state carries from call to call: " +
 			"a cd moves the working directory, and an export stays set. " +
+			"The reply is what the command printed, standard output and error together; a line in brackets after it gives " +
+			"a non-zero exit code, a timeout, or a new working directory. " +
 			"A command gets 3 minutes unless timeout says otherwise (in milliseconds, 10 minutes at most). " +
 			"For anything slower, or meant to keep running, set run_in_background: the call returns at once with a bash_id, " +
 			"BashOutput shows what the command has printed since you last looked, KillShell stops it, and a message arrives when it ends. " +
@@ -101,16 +103,32 @@ func (bashTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
-	out, newCwd, code, done := runShell(ctx, cmd, nonce, timeout)
-	out = stripANSI(out)
-	out = strings.TrimSpace(out)
+	out, newCwd, stopped, code, done := runShell(ctx, cmd, nonce, timeout)
+	out = strings.TrimSpace(stripANSI(out))
 
-	result := map[string]any{"output": out, "exit_code": code}
+	shown := out
+	if stopped != "" {
+		shown = strings.TrimSpace(out + "\n[command " + stopped + "]")
+	}
+	result := map[string]any{"output": shown, "exit_code": code}
+	status := ""
+	switch {
+	case stopped != "":
+		status = fmt.Sprintf("[command %s; exit code %d]", stopped, code)
+	case code != 0:
+		status = fmt.Sprintf("[exit code %d]", code)
+	}
+	moved := ""
 	if done && newCwd != "" && newCwd != env.State.Cwd() {
 		env.State.SetCwd(newCwd)
 		result["cwd"] = newCwd
+		moved = "[working directory: " + newCwd + "]"
 	}
-	return jsonResult(result)
+	text := joinLines(out, status, moved)
+	if text == "" {
+		text = "[no output]"
+	}
+	return textResult(env, text, result)
 }
 
 // refuseBackgrounding rejects commands that try to outlive the call.
@@ -168,9 +186,10 @@ func shellCmd(env *Env, script, cwd, command string) (*exec.Cmd, error) {
 
 // runShell runs cmd, a shellCmd built around buildWrapper(.., nonce), and
 // captures the post-command cwd. It returns the output (stdout+stderr merged),
-// the new cwd (empty when the command exited before the marker), the exit
-// code, and whether the marker was seen.
-func runShell(ctx context.Context, cmd *exec.Cmd, nonce string, timeout time.Duration) (string, string, int, bool) {
+// the new cwd (empty when the command exited before the marker), what stopped
+// the command when it did not end by itself ("interrupted", "timed out after
+// 3s", else ""), the exit code, and whether the marker was seen.
+func runShell(ctx context.Context, cmd *exec.Cmd, nonce string, timeout time.Duration) (out, newCwd, stopped string, code int, done bool) {
 	cmd.Stdin = openNull()
 	buf := &boundedBuffer{}
 	cmd.Stdout = buf
@@ -181,7 +200,7 @@ func runShell(ctx context.Context, cmd *exec.Cmd, nonce string, timeout time.Dur
 	cmd.WaitDelay = 2 * time.Second
 
 	if err := cmd.Start(); err != nil {
-		return "could not start bash: " + err.Error(), "", 126, false
+		return "could not start bash: " + err.Error(), "", "", 126, false
 	}
 
 	waitCh := make(chan error, 1)
@@ -198,7 +217,7 @@ func runShell(ctx context.Context, cmd *exec.Cmd, nonce string, timeout time.Dur
 		killGroup(cmd)
 		<-waitCh
 		before, rest := buf.result(nonce)
-		return before + rest + "\n[command interrupted]", "", 130, false
+		return before + rest, "", "interrupted", 130, false
 	case <-waitCh:
 		deadline.Stop()
 		// A foreground call leaves nothing running: whatever the command
@@ -209,20 +228,18 @@ func runShell(ctx context.Context, cmd *exec.Cmd, nonce string, timeout time.Dur
 	before, rest := buf.result(nonce)
 	if rest == "" {
 		if atomic.LoadInt32(&timedOut) == 1 {
-			return before + "\n[command timed out after " + fmtWait(timeout) + "]", "", 124, false
+			return before, "", "timed out after " + fmtWait(timeout), 124, false
 		}
-		return before, "", cmdExitCodeFromRun(cmd), false
+		return before, "", "", cmdExitCodeFromRun(cmd), false
 	}
-	newCwd := ""
 	// rest starts at the marker line; skip it, then the pwd line follows.
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 		rest = rest[nl+1:]
 	}
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 		newCwd = strings.TrimSpace(rest[:nl])
-		rest = rest[nl+1:]
 	}
-	return before, newCwd, cmdExitCodeFromRun(cmd), true
+	return before, newCwd, "", cmdExitCodeFromRun(cmd), true
 }
 
 // cmdExitCodeFromRun recovers the exit status; the wait already completed.

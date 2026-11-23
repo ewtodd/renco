@@ -351,7 +351,7 @@ func (b *block) drawTool(w int, th *theme, now time.Time, spin int) []string {
 		ls = append(ls, "  "+th.mut.Render(ellipsize(b.detail, max(w-2, 1))))
 	}
 	if b.expanded && b.output != "" {
-		for _, l := range wrapText(clean(b.output), w-4) {
+		for _, l := range wrapText(clean(shownResult(b.name, b.output)), w-4) {
 			ls = append(ls, "    "+th.mut.Render(l))
 		}
 	}

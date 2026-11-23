@@ -138,7 +138,8 @@ func (webFetchTool) Schema() provider.Tool {
 	return provider.Tool{Type: "function", Function: provider.ToolFunction{
 		Name: "WebFetch",
 		Description: "Fetch a web page (or a PDF, by its own link) and return its text as markdown, so you can answer prompt from it. " +
-			"No model condenses the page here: the reply is the page itself, unsummarized, with your prompt repeated beside it. " +
+			"No model condenses the page here: the reply is the page itself, unsummarized, under a line in brackets that names the page " +
+			"and repeats your prompt. " +
 			"A page over 15000 characters comes back as its beginning and end, with a footer naming the file that holds all of it " +
 			"and the Read call that shows the part left out. Images appear as [IMAGE: alt text] and link addresses are dropped. " +
 			"The page is requested directly first; if the site refuses, the configured fallbacks are tried. " +
@@ -181,10 +182,21 @@ func (webFetchTool) Run(ctx context.Context, env *Env, args json.RawMessage) (st
 		return jsonOut(map[string]any{"url": r.URL, "error": *r.Error}), nil
 	}
 	out := map[string]any{"url": r.URL, "title": r.Title, "content": r.Content, "via": r.Via}
+	header := "[fetched " + r.URL
+	if t := strings.Join(strings.Fields(r.Title), " "); t != "" {
+		header += `, titled "` + t + `"`
+	}
+	if r.Via != "direct" {
+		header += ", via " + r.Via
+	}
 	if p := strings.TrimSpace(a.Prompt); p != "" {
 		out["prompt"] = p
+		header += "; prompt: " + strings.Join(strings.Fields(p), " ")
 	}
-	return jsonOut(out), nil
+	if env.Structured {
+		return jsonOut(out), nil
+	}
+	return header + "]\n\n" + r.Content, nil
 }
 
 // jsonHasField reports whether the raw arguments carry the field at all.

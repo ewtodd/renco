@@ -275,7 +275,7 @@ func TestBackgroundProcessesCanBeCountedAndKilled(t *testing.T) {
 		t.Fatalf("BackgroundRunning = %d, want 1", n)
 	}
 	stored, _ := st.Messages(ctx, s.ID())
-	pid := int(storedResult(t, stored[2].Content)["pid"].(float64))
+	pid := bgPID(t, stored[2].Content)
 	if n := s.KillBackground(); n != 1 {
 		t.Fatalf("KillBackground = %d, want 1", n)
 	}

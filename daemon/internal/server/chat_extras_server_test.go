@@ -56,7 +56,7 @@ func TestFionaSeesWhatTheChatSends(t *testing.T) {
 	}
 	r.sig.Push(env)
 	r.reply(sigGroup, "A red square, and your notes.")
-	if f := toolResult(t, fake, "f1"); !strings.Contains(str(f, "content"), "feed the cat") {
+	if f := resultText(t, fake, "f1"); !strings.Contains(f, "     2\tfeed the cat") {
 		t.Fatalf("Read on an attachment = %v", f)
 	}
 	if w := toolResult(t, fake, "w1"); !strings.Contains(str(w, "error"), "outside the notes folder") {

@@ -47,10 +47,20 @@ func webResults(t *testing.T, r map[string]any) []map[string]any {
 	return out
 }
 
-// fetch is WebFetch of one URL.
+// fetch is WebFetch of one URL: its error object, or its header line and
+// the page's text.
 func fetch(t *testing.T, f *fixture, u string) map[string]any {
 	t.Helper()
-	return f.call(t, "WebFetch", map[string]any{"url": u, "prompt": "What does the page say?"})
+	out := f.run(t, ctx, "WebFetch", map[string]any{"url": u, "prompt": "What does the page say?"})
+	var m map[string]any
+	if json.Unmarshal([]byte(out), &m) == nil {
+		return m
+	}
+	header, content, ok := strings.Cut(out, "\n\n")
+	if !ok || !strings.HasPrefix(header, "[fetched "+u) || !strings.HasSuffix(header, "; prompt: What does the page say?]") {
+		t.Fatalf("WebFetch(%s) = %.300q", u, out)
+	}
+	return map[string]any{"header": header, "content": content}
 }
 
 func searx(results string) http.HandlerFunc {
@@ -260,8 +270,13 @@ func TestWebFetchReadsAPageAndRepeatsThePrompt(t *testing.T) {
 		_, _ = io.WriteString(w, articlePage)
 	})
 	got := fetch(t, f, page+"/post")
-	if got["error"] != nil || got["via"] != "direct" || got["title"] != "OG Title" || got["url"] != page+"/post" || got["prompt"] != "What does the page say?" {
+	if got["header"] != `[fetched `+page+`/post, titled "OG Title"; prompt: What does the page say?]` {
 		t.Fatalf("fetch = %v", got)
+	}
+	r := f.structured(t, "WebFetch", map[string]any{"url": page + "/post", "prompt": "What does the page say?"})
+	if r["via"] != "direct" || r["title"] != "OG Title" || r["url"] != page+"/post" || r["prompt"] != "What does the page say?" ||
+		r["content"] != got["content"] {
+		t.Fatalf("a script's fetch = %v", r)
 	}
 	c := got["content"].(string)
 	for _, want := range []string{"# The Headline", "First paragraph with a link.", "- item one", "- item two", "1. step", "2. next",
@@ -338,7 +353,7 @@ func TestABlockedPageGoesToTheService(t *testing.T) {
 	})
 	for _, p := range []string{"/forbidden", "/challenge", "/spa"} {
 		g := fetch(t, f, site+p)
-		if g["via"] != "service" || g["error"] != nil || !strings.Contains(g["content"].(string), "rendered by the browser service") || g["title"] != "Rendered" {
+		if g["header"] != `[fetched `+site+p+`, titled "Rendered", via service; prompt: What does the page say?]` || !strings.Contains(g["content"].(string), "rendered by the browser service") {
 			t.Errorf("%s = %v", p, g)
 		}
 	}
@@ -392,11 +407,11 @@ func TestOptInFallbacks(t *testing.T) {
 		_, _ = io.WriteString(rw, "# From the reader\n\nreader text")
 	}) + "/"
 	got := fetch(t, f, origin+"/page")
-	if got["via"] != "wayback" || !strings.Contains(got["content"].(string), "# The Headline") || !strings.HasSuffix(archived, "/page") {
+	if !strings.Contains(str(got, "header"), ", via wayback;") || !strings.Contains(got["content"].(string), "# The Headline") || !strings.HasSuffix(archived, "/page") {
 		t.Fatalf("wayback = %v (fetched %q)", got, archived)
 	}
 	got = fetch(t, f, origin+"/none")
-	if got["via"] != "jina" || got["content"] != "# From the reader\n\nreader text" || jinaAccept != "text/plain" ||
+	if !strings.Contains(str(got, "header"), ", via jina;") || got["content"] != "# From the reader\n\nreader text" || jinaAccept != "text/plain" ||
 		!strings.Contains(jinaPath, "/none") {
 		t.Fatalf("jina = %v (accept %q, path %q)", got, jinaAccept, jinaPath)
 	}

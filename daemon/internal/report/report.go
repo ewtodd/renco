@@ -233,30 +233,65 @@ func stamp(ts string, loc *time.Location) string {
 	return t.In(loc).Format(stampLayout)
 }
 
-// output is what a tool's result shows: its error, else its output (with a
-// non-zero exit code first), nothing for a quiet tool, else the result.
+// output is what a tool's result shows: its error, else a command's output
+// (with a non-zero exit code first), nothing for a quiet tool, else the
+// result's text. A search stored as a JSON object, as Glob and Grep answered
+// before their results became text, shows its paths, counts or lines.
 func output(tool, result string) string {
 	var r struct {
-		Error    any     `json:"error"`
-		Output   *string `json:"output"`
-		ExitCode *int    `json:"exit_code"`
+		Error  any     `json:"error"`
+		Output *string `json:"output"`
 	}
-	if json.Unmarshal([]byte(result), &r) == nil {
-		if e, ok := r.Error.(string); ok && e != "" {
-			return e
+	object := json.Unmarshal([]byte(result), &r) == nil
+	if e, ok := r.Error.(string); object && ok && e != "" {
+		return e
+	}
+	if r.Output != nil || !object && tool == "Bash" {
+		out, code := BashResult(result)
+		if code != nil && *code != 0 {
+			return strings.TrimRight("exit "+strconv.Itoa(*code)+"\n"+out, "\n")
 		}
-		if r.Output != nil {
-			out := strings.TrimRight(*r.Output, "\n")
-			if r.ExitCode != nil && *r.ExitCode != 0 {
-				return strings.TrimRight("exit "+strconv.Itoa(*r.ExitCode)+"\n"+out, "\n")
-			}
-			return out
-		}
+		return out
 	}
 	if quiet[tool] {
 		return ""
 	}
+	if object && (tool == "Glob" || tool == "Grep") {
+		if text, ok := oldSearch(result); ok {
+			return text
+		}
+	}
 	return strings.TrimRight(result, "\n")
+}
+
+// oldSearch is the text of a Glob or Grep result stored as a JSON object:
+// its files one per line, its counts as path:count, or its content lines.
+func oldSearch(result string) (string, bool) {
+	var r struct {
+		Files   json.RawMessage `json:"files"`
+		Content *string         `json:"content"`
+		Counts  []struct {
+			Path  string `json:"path"`
+			Count int    `json:"count"`
+		} `json:"counts"`
+	}
+	if json.Unmarshal([]byte(result), &r) != nil {
+		return "", false
+	}
+	var files []string
+	switch {
+	case r.Content != nil:
+		return strings.TrimRight(*r.Content, "\n"), true
+	case r.Counts != nil:
+		lines := make([]string, len(r.Counts))
+		for i, c := range r.Counts {
+			lines[i] = c.Path + ":" + strconv.Itoa(c.Count)
+		}
+		return strings.Join(lines, "\n"), true
+	case json.Unmarshal(r.Files, &files) == nil && files != nil:
+		return strings.Join(files, "\n"), true
+	}
+	return "", false
 }
 
 // clip cleans text for print and cuts it to outputLines lines and

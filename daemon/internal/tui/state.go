@@ -203,6 +203,59 @@ func resultIsError(content string) bool {
 	return true
 }
 
+// textTools answer a success in text; before 2026-11-22 they answered a
+// JSON object, as the old names (read_file, terminal, ...) did.
+var textTools = map[string]bool{
+	"Read": true, "Edit": true, "Glob": true, "Grep": true, "Bash": true, "BashOutput": true, "WebFetch": true,
+	"read_file": true, "patch": true, "search_files": true, "terminal": true, "process": true,
+}
+
+// shownResult is a tool result as its expanded row shows it: as stored,
+// except that a text tool's result stored as a JSON object shows its text
+// (the lines read, a command's output and exit code, the diff, the paths)
+// with real line breaks, not the object.
+func shownResult(name, result string) string {
+	if !textTools[name] {
+		return result
+	}
+	var r struct {
+		Error    any             `json:"error"`
+		Output   *string         `json:"output"`
+		ExitCode *int            `json:"exit_code"`
+		Content  *string         `json:"content"`
+		Diff     *string         `json:"diff"`
+		Files    json.RawMessage `json:"files"`
+		Counts   []struct {
+			Path  string `json:"path"`
+			Count int    `json:"count"`
+		} `json:"counts"`
+	}
+	if json.Unmarshal([]byte(result), &r) != nil || r.Error != nil {
+		return result
+	}
+	var files []string
+	switch {
+	case r.Output != nil:
+		if r.ExitCode != nil && *r.ExitCode != 0 {
+			return strings.TrimSpace(*r.Output + fmt.Sprintf("\n[exit code %d]", *r.ExitCode))
+		}
+		return *r.Output
+	case r.Diff != nil:
+		return *r.Diff
+	case r.Content != nil:
+		return *r.Content
+	case r.Counts != nil:
+		lines := make([]string, len(r.Counts))
+		for i, c := range r.Counts {
+			lines[i] = fmt.Sprintf("%s:%d", c.Path, c.Count)
+		}
+		return strings.Join(lines, "\n")
+	case json.Unmarshal(r.Files, &files) == nil && files != nil:
+		return strings.Join(files, "\n")
+	}
+	return result
+}
+
 // titlecase upper-cases each letter that starts a word (opencode's Locale.titlecase).
 func titlecase(s string) string {
 	var b strings.Builder

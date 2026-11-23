@@ -1,14 +1,18 @@
 // Package tools implements the daemon's builtin tools, named and shaped like
 // Claude Code's where it has a counterpart (Bash, BashOutput, KillShell, Read,
 // Write, Edit, Glob, Grep, TodoWrite, AskUserQuestion, WebSearch, WebFetch),
-// and soa's own (memory, session_search, execute_code, ...). Results are JSON objects;
-// a tool reports failures as {"error": "..."} and reserves returned errors
-// for infrastructure failures the loop should surface.
+// and soa's own (memory, session_search, execute_code, ...). The tools whose
+// answer is text (Read, Write, Edit, Glob, Grep, Bash, BashOutput, WebFetch)
+// answer a success in plain text, as Claude Code's do, so a model sees real
+// line breaks; the others answer a JSON object. Every tool reports a failure
+// as {"error": "..."} and reserves returned errors for infrastructure
+// failures the loop should surface.
 package tools
 
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/ewtodd/son-of-anton/daemon/internal/approval"
 	"github.com/ewtodd/son-of-anton/daemon/internal/lsp"
@@ -70,8 +74,13 @@ type Env struct {
 	// CallID is the id of the tool call being run.
 	CallID string
 	// Call runs one of the session's tools as a direct call would, through the
-	// same registry, environment and gates; execute_code's scripts use it.
+	// same registry, environment and gates, but Structured; execute_code's
+	// scripts use it.
 	Call func(ctx context.Context, name string, args json.RawMessage) string
+	// Structured, set for a script's calls, has the text tools answer a
+	// success with the JSON object a script indexes (r["content"],
+	// r["exit_code"]) instead of the text a model reads.
+	Structured bool
 	// NoScripts, when set, is why execute_code refuses to run (a run with
 	// nobody to ask).
 	NoScripts string
@@ -196,6 +205,26 @@ func Builtin() []Tool {
 func jsonResult(v any) (string, error) {
 	b, err := json.Marshal(v)
 	return string(b), err
+}
+
+// textResult is a text tool's success: text for a model, or, for a script
+// (env.Structured), fields as the JSON object it indexes.
+func textResult(env *Env, text string, fields map[string]any) (string, error) {
+	if env.Structured {
+		return jsonResult(fields)
+	}
+	return text, nil
+}
+
+// joinLines joins the parts of a text result that are not "", one per line.
+func joinLines(parts ...string) string {
+	kept := parts[:0:0]
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 func errorResult(msg string) string {

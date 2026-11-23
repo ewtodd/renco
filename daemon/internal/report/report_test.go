@@ -275,3 +275,66 @@ func TestBuildWithTheToolsNewNames(t *testing.T) {
 		t.Fatalf("entries:\n%s", g)
 	}
 }
+
+// Bash, Glob and Grep answer in text since 2026-11-22; sessions stored
+// before hold their JSON objects. Both read the same in a report.
+func TestBuildReadsTextResultsAndTheObjectsBeforeThem(t *testing.T) {
+	type c struct{ tool, args, result, want string }
+	cases := []c{
+		{"Bash", `{"command":"go test"}`, "FAIL relay\nok  store\n[exit code 1]", "exit 1\nFAIL relay\nok  store"},
+		{"Bash", `{"command":"go test"}`, `{"output":"FAIL relay\nok  store","exit_code":1}`, "exit 1\nFAIL relay\nok  store"},
+		{"Bash", `{"command":"sleep 9"}`, "before\n[command timed out after 500ms; exit code 124]", "exit 124\nbefore\n[command timed out after 500ms]"},
+		{"Bash", `{"command":"cd sub; ls"}`, "a.go\n[working directory: /x/sub]", "a.go"},
+		{"Bash", `{"command":"true"}`, "[no output]", ""},
+		{"Bash", `{"command":"cat a.json"}`, `{"a": 1}`, `{"a": 1}`},
+		{"Glob", `{"pattern":"*.go"}`, "/x/a.go\n/x/b.go", "/x/a.go\n/x/b.go"},
+		{"Glob", `{"pattern":"*.go"}`, `{"files":["/x/a.go","/x/b.go"],"total_count":2,"truncated":false}`, "/x/a.go\n/x/b.go"},
+		{"Grep", `{"pattern":"x"}`, `{"content":"a.go:1:x\nb.go:2:x","matches":2,"truncated":false}`, "a.go:1:x\nb.go:2:x"},
+		{"Grep", `{"pattern":"x"}`, `{"counts":[{"path":"a.go","count":2}],"total_matches":2,"files":1,"truncated":false}`, "a.go:2"},
+		{"Grep", `{"pattern":"x"}`, "No matches.", "No matches."},
+		{"Read", `{"file_path":"a.go"}`, "     1\tpackage a", ""},
+		{"Edit", `{"file_path":"a.go"}`, "Edited /x/a.go\n--- a/a.go", ""},
+	}
+	var ms []report.Message
+	var want []report.Entry
+	for i, k := range cases {
+		id := "c" + string(rune('a'+i))
+		ms = append(ms, report.Message{Role: "assistant", ToolCalls: calls(t, [3]string{id, k.tool, k.args})}, toolMsg(id, k.tool, k.result))
+		want = append(want, report.Entry{Type: "tool", Name: k.tool, Summary: report.Summary(k.tool, k.args), Output: k.want})
+	}
+	got := report.Build(report.Session{ID: "s", Messages: ms}, time.UTC).Entries
+	for i := range want {
+		if i >= len(got) || !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("%s %q:\n got %+v\nwant %+v", cases[i].tool, cases[i].result, got[min(i, len(got)-1)], want[i])
+		}
+	}
+	for _, r := range []string{"No matches.", "a.go\n[exit code 1]", "     1\tpackage a"} {
+		if report.IsError("Bash", r) {
+			t.Errorf("text is never an error: %q", r)
+		}
+	}
+}
+
+func TestBashResult(t *testing.T) {
+	for _, c := range []struct {
+		result, out string
+		code        int // -99: none
+	}{
+		{"hi", "hi", 0},
+		{"hi\n[exit code 3]", "hi", 3},
+		{"[exit code -15]", "", -15},
+		{"[command interrupted; exit code 130]", "[command interrupted]", 130},
+		{"up\n[exit code 1]\n[working directory: /x]", "up", 1},
+		{"[no output]", "", 0},
+		{"a line [exit code 3]", "a line [exit code 3]", 0},
+		{`{"a": 1}`, `{"a": 1}`, 0},
+		{`{"output":"hi","exit_code":2}`, "hi", 2},
+		{`{"error":"BLOCKED","status":"blocked","exit_code":-1,"output":""}`, "", -1},
+		{`{"error":"no command given"}`, "", -99},
+	} {
+		out, code := report.BashResult(c.result)
+		if out != c.out || (code == nil) != (c.code == -99) || code != nil && *code != c.code {
+			t.Errorf("BashResult(%q) = %q, %v; want %q, %d", c.result, out, code, c.out, c.code)
+		}
+	}
+}

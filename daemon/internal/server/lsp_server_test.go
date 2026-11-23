@@ -156,6 +156,7 @@ func TestEditsReportTheErrorsTheyIntroduce(t *testing.T) {
 			writeCall("w3", "src/c.py", "EVIL_HERE\n"),
 			writeCall("w4", filepath.Join(outside, "d.py"), "ERROR_HERE\n"),
 			writeCall("w5", "src/e.txt", "ERROR_HERE\n"),
+			call("p2", "Edit", `{"file_path":"src/b.py","old_string":"WARN_HERE","new_string":"WARN_HERE\nERROR_HERE"}`),
 		}},
 		fakellm.Turn{Content: "edited"},
 		fakellm.Turn{ToolCalls: []fakellm.ToolCall{writeCall("w6", "src/f.py", "HANG_HERE\nERROR_HERE\n")}},
@@ -167,18 +168,20 @@ func TestEditsReportTheErrorsTheyIntroduce(t *testing.T) {
 	c.attach(id, "driver")
 	c.send(id, "edit the files")
 	rows := toolRows(c.turn())
-	if len(rows) != 6 {
+	if len(rows) != 7 {
 		t.Fatalf("rows = %v", rows)
 	}
 	diags := func(i int) (string, bool) {
 		t.Helper()
-		m := decodeRow(t, rows[i])
-		if e, ok := m["error"]; ok && e != nil {
+		var m map[string]any
+		if json.Unmarshal([]byte(rows[i]), &m) == nil && m["error"] != nil {
 			t.Fatalf("row %d failed: %v", i, m)
 		}
-		v, ok := m["lsp_diagnostics"]
-		s, _ := v.(string)
-		return s, ok
+		if !strings.HasPrefix(rows[i], "Wrote ") && !strings.HasPrefix(rows[i], "Edited ") {
+			t.Fatalf("row %d = %q", i, rows[i])
+		}
+		_, report, ok := strings.Cut(rows[i], "\n\nLSP diagnostics")
+		return "LSP diagnostics" + report, ok
 	}
 	abs := filepath.Join(proj, "src", "a.py")
 	if got, _ := diags(0); got != "LSP diagnostics introduced by this edit:\n<diagnostics file=\""+abs+"\">\nERROR [2:1] bad thing [E1] (fake)\n</diagnostics>" {
@@ -200,6 +203,9 @@ func TestEditsReportTheErrorsTheyIntroduce(t *testing.T) {
 	if got, ok := diags(5); ok {
 		t.Fatalf("no server claims .txt: %q", got)
 	}
+	if got, _ := diags(6); !strings.HasPrefix(rows[6], "Edited ") || got != "LSP diagnostics introduced by this edit:\n<diagnostics file=\""+filepath.Join(proj, "src", "b.py")+"\">\nERROR [2:1] bad thing [E1] (fake)\n</diagnostics>" {
+		t.Fatalf("an edit that adds an error:\n%s", rows[6])
+	}
 
 	start := time.Now()
 	c.send(id, "one more")
@@ -207,8 +213,8 @@ func TestEditsReportTheErrorsTheyIntroduce(t *testing.T) {
 	if took := time.Since(start); took > 6*time.Second {
 		t.Fatalf("a silent server held the write for %v (wait_timeout 2 s)", took)
 	}
-	if m := decodeRow(t, rows[0]); m["lsp_diagnostics"] != nil {
-		t.Fatalf("a server that never answers: %v", m)
+	if !strings.HasPrefix(rows[0], "Wrote ") || strings.Contains(rows[0], "LSP diagnostics") {
+		t.Fatalf("a server that never answers: %q", rows[0])
 	}
 	if b, err := os.ReadFile(filepath.Join(proj, "src", "f.py")); err != nil || !strings.Contains(string(b), "HANG_HERE") {
 		t.Fatal("the write itself happened")
@@ -227,7 +233,7 @@ func TestNoServerNoDiagnostics(t *testing.T) {
 	c.attach(id, "driver")
 	c.send(id, "edit")
 	rows := toolRows(c.turn())
-	if m := decodeRow(t, rows[0]); m["lsp_diagnostics"] != nil || m["error"] != nil {
-		t.Fatalf("a missing server is no error and no report: %v", m)
+	if !strings.HasPrefix(rows[0], "Wrote ") || strings.Contains(rows[0], "LSP diagnostics") {
+		t.Fatalf("a missing server is no error and no report: %q", rows[0])
 	}
 }

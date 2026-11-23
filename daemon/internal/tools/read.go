@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -28,7 +29,8 @@ func (readTool) Schema() provider.Tool {
 		Name: "Read",
 		Description: "Show a file's contents. Text comes back numbered the way cat -n numbers it: the line number, a tab, then the line, " +
 			"counting from 1. One call returns up to 2000 lines, and any line over 2000 characters is cut short; " +
-			"page through a longer file with offset and limit. An image file is attached for you to look at, when this session's model takes images. " +
+			"page through a longer file with offset and limit. A line in brackets after the file's lines is a note, not part of the file: " +
+			"what was left out, and the offset to continue at. An image file is attached for you to look at, when this session's model takes images. " +
 			"A file must have been read in this session before Write may replace it or Edit may change it. " +
 			"Prefer this to cat, head or tail.",
 		Parameters: json.RawMessage(`{
@@ -128,9 +130,11 @@ func (readTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 	end := min(start+min(limit, total), total)
 	var b strings.Builder
 	emitted := 0
+	var cut []int
 	for i := start; i < end; i++ {
 		line := lines[i]
-		if len(line) > readMaxLineChars {
+		long := len(line) > readMaxLineChars
+		if long {
 			line = line[:readMaxLineChars] + " ... [truncated]"
 		}
 		formatted := catLine(i+1, line)
@@ -142,6 +146,9 @@ func (readTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 		}
 		b.WriteString(formatted)
 		emitted++
+		if long {
+			cut = append(cut, i+1)
+		}
 	}
 	truncated := end < total || emitted < end-start
 	result := map[string]any{
@@ -150,15 +157,22 @@ func (readTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 		"file_size":   fi.Size(),
 		"truncated":   truncated,
 	}
+	var notes []string
 	nextOffset := start + emitted
 	if truncated && nextOffset < total {
 		result["next_offset"] = nextOffset + 1
+		notes = append(notes, fmt.Sprintf("[lines %d-%d of %d; continue with offset=%d]", start+1, nextOffset, total, nextOffset+1))
+	}
+	if len(cut) > 0 {
+		notes = append(notes, fmt.Sprintf("[%s cut at %d characters]", lineList(cut), readMaxLineChars))
 	}
 	switch {
 	case total == 0:
 		result["note"] = "The file exists but is empty."
+		notes = append(notes, "[the file is empty]")
 	case offset > total:
 		result["note"] = fmt.Sprintf("The file has only %d lines, so offset %d is past its end; nothing was shown.", total, offset)
+		notes = append(notes, fmt.Sprintf("[offset %d is past the end: the file has %d lines]", offset, total))
 	}
 	if total == 0 {
 		stamp.whole = true
@@ -169,9 +183,27 @@ func (readTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 		// and, when it can be drawn, the render rides beside the source.
 		if img := attachSVGRender(ctx, env, abs, data); img != nil {
 			result["image"] = img
+			notes = append(notes, "[the drawing, rendered, is attached to this result]")
 		}
 	}
-	return jsonResult(result)
+	return textResult(env, joinLines(append([]string{b.String()}, notes...)...), result)
+}
+
+// lineList names line numbers as a reader counts them: "line 4", "lines 4
+// and 9", "lines 4, 9, 12, 15, 20 and 3 more".
+func lineList(ns []int) string {
+	const shown = 5
+	if len(ns) == 1 {
+		return "line " + strconv.Itoa(ns[0])
+	}
+	parts := make([]string, 0, shown)
+	for _, n := range ns[:min(len(ns), shown)] {
+		parts = append(parts, strconv.Itoa(n))
+	}
+	if len(ns) > shown {
+		return "lines " + strings.Join(parts, ", ") + fmt.Sprintf(" and %d more", len(ns)-shown)
+	}
+	return "lines " + strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // catLine is line n as Read shows it, numbered the way cat -n numbers lines.
@@ -217,15 +249,17 @@ func readImage(ctx context.Context, env *Env, path, abs string, data []byte, mim
 	if err != nil {
 		return errorResult("the image could not be attached: " + err.Error()), false
 	}
+	text := fmt.Sprintf("Read image '%s' (%s, %d bytes). The image is attached to this result.", path, outMime, len(data))
 	res := map[string]any{
-		"content":   fmt.Sprintf("Read image '%s' (%s, %d bytes). The image is attached to this result.", path, outMime, len(data)),
+		"content":   text,
 		"file_size": len(data),
 		"image":     map[string]any{"id": id, "mime": outMime, "name": filepath.Base(abs)},
 	}
 	if note != "" {
 		res["note"] = note
+		text += "\n[" + note + "]"
 	}
-	b, err := jsonResult(res)
+	b, err := textResult(env, text, res)
 	if err != nil {
 		return errorResult(err.Error()), false
 	}

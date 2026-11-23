@@ -3,7 +3,6 @@ package server_test
 // Phase 2a contract: the daemon's socket protocol (daemon/phases/02a-server.md).
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -842,10 +841,7 @@ func TestStopKillsBackgroundProcesses(t *testing.T) {
 	pid := 0
 	for _, m := range committed(c.turn()) {
 		if str(m, "role") == "tool" {
-			var res map[string]any
-			_ = json.Unmarshal([]byte(str(m, "content")), &res)
-			p, _ := res["pid"].(float64)
-			pid = int(p)
+			pid = bgPID(str(m, "content"))
 		}
 	}
 	if pid == 0 || syscall.Kill(pid, 0) != nil {
@@ -902,10 +898,7 @@ func TestShutdownRecordsTheTurnAndCleansUp(t *testing.T) {
 	pid := 0
 	for _, m := range committed(c.turn()) {
 		if str(m, "role") == "tool" {
-			var res map[string]any
-			_ = json.Unmarshal([]byte(str(m, "content")), &res)
-			p, _ := res["pid"].(float64)
-			pid = int(p)
+			pid = bgPID(str(m, "content"))
 		}
 	}
 	c.send(id, "hang")

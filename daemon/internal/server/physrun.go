@@ -23,6 +23,7 @@ import (
 	"github.com/ewtodd/son-of-anton/daemon/internal/agent"
 	"github.com/ewtodd/son-of-anton/daemon/internal/physics"
 	"github.com/ewtodd/son-of-anton/daemon/internal/provider"
+	"github.com/ewtodd/son-of-anton/daemon/internal/report"
 	"github.com/ewtodd/son-of-anton/daemon/internal/sandbox"
 	"github.com/ewtodd/son-of-anton/daemon/internal/store"
 )
@@ -261,28 +262,20 @@ func (r *physRun) onToolStart(l *live, callID, tool, args string) {
 }
 
 func (r *physRun) onToolEnd(l *live, callID, tool, result string, d time.Duration) {
-	var res struct {
-		Output   string `json:"output"`
-		ExitCode *int   `json:"exit_code"`
+	out, code := result, (*int)(nil)
+	if tool == "Bash" {
+		out, code = report.BashResult(result)
 	}
-	_ = json.Unmarshal([]byte(result), &res)
 	r.mu.Lock()
 	pc := r.calls[callID]
 	delete(r.calls, callID)
 	fields := map[string]any{"agent": l.agent, "session": r.session, "tool": tool, "duration_s": d.Seconds()}
-	if tool == "Bash" && res.ExitCode != nil {
-		fields["exit_code"] = *res.ExitCode
+	if code != nil {
+		fields["exit_code"] = *code
 	}
 	r.events.Add("tool_call", fields)
 	if l.agent == "worker" {
-		out := res.Output
-		if tool != "Bash" {
-			out = result
-		}
-		c := physics.Call{Session: r.session, Tool: tool, Summary: callSummary(tool, pc.args), Duration: d.Seconds(), Output: out}
-		if tool == "Bash" {
-			c.ExitCode = res.ExitCode
-		}
+		c := physics.Call{Session: r.session, Tool: tool, Summary: callSummary(tool, pc.args), Duration: d.Seconds(), Output: out, ExitCode: code}
 		if b, err := json.Marshal(c); err == nil {
 			if f, err := os.OpenFile(r.callsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 				_, _ = f.Write(append(b, '\n'))

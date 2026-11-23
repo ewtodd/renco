@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -57,10 +58,8 @@ func (writeTool) Run(ctx context.Context, env *Env, args json.RawMessage) (strin
 	if a.Content == "" && !jsonHasStringField(args, "content") {
 		return errorResult("content is required"), nil
 	}
-	if readEcho(a.Content) {
-		return errorResult("Nothing was written: this content is Read's display of a file, not the file's text. Each of its lines starts " +
-			"with the line number and the tab (or '|') that Read puts in front of a line. Write the text without them, or use " +
-			"Edit to change only the lines that change."), nil
+	if why := echoRefusal(a.Content); why != "" {
+		return errorResult(why), nil
 	}
 	abs, err := env.Policy.Resolve(env.State.Cwd(), path)
 	if err != nil {
@@ -70,7 +69,9 @@ func (writeTool) Run(ctx context.Context, env *Env, args json.RawMessage) (strin
 	if check.Denied {
 		return errorResult(check.Reason), nil
 	}
-	if fi, err := envStat(env, abs); err == nil {
+	fi, err := envStat(env, abs)
+	existed := err == nil
+	if existed {
 		if fi.IsDir() {
 			return errorResult(abs + " is a directory"), nil
 		}
@@ -93,11 +94,24 @@ func (writeTool) Run(ctx context.Context, env *Env, args json.RawMessage) (strin
 		"verified":      verified,
 		"resolved_path": abs,
 	}
+	text := fmt.Sprintf("Wrote %d bytes to %s", written, abs)
+	switch {
+	case dirsCreated:
+		text += " (created, with its missing directories)."
+	case !existed:
+		text += " (created)."
+	default:
+		text += "."
+	}
+	if !verified {
+		text += "\n[reading the file back gave other bytes than were written]"
+	}
 	if report := edit.Finish(ctx, a.Content); report != "" {
 		result["lsp_diagnostics"] = report
+		text += "\n\n" + report
 	}
 	stampWritten(env, abs, a.Content)
-	return jsonResult(result)
+	return textResult(env, text, result)
 }
 
 // changeRefusal is why the existing file abs (shown as the caller named it)
@@ -161,6 +175,45 @@ func jsonHasStringField(raw json.RawMessage, field string) bool {
 	return ok && json.Unmarshal(v, &s) == nil
 }
 
+// echoRefusal is why content is not a file's text but a display of one
+// copied back, or "" when it is text: Read's display (readEcho), the same
+// display flattened to one line with its line breaks and tabs escaped, as
+// the JSON results of Read before 2026-11-22 showed it, or any text holding
+// several \n escapes and no real line break. A single \n escape, or escapes
+// beside real line breaks, are left alone: source code is full of "\n".
+func echoRefusal(content string) string {
+	if readEcho(content) {
+		return "Nothing was written: this content is Read's display of a file, not the file's text. Each of its lines starts " +
+			"with the line number and the tab (or '|') that Read puts in front of a line. Write the text without them, or use " +
+			"Edit to change only the lines that change."
+	}
+	if strings.Contains(content, "\n") || !strings.Contains(content, `\n`) {
+		return ""
+	}
+	if readEcho(unescapeDisplay(content)) {
+		return `Nothing was written: this content is Read's display of a file flattened to one line, with \n escapes where its ` +
+			"line breaks belong. Write the file's own text, with real line breaks and without the line numbers Read puts in front " +
+			"of each line, or use Edit to change only the lines that change."
+	}
+	if strings.Count(content, `\n`) >= 2 {
+		return `Nothing was written: the text has \n escapes where line breaks belong; write real line breaks.`
+	}
+	return ""
+}
+
+var (
+	displayEscapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\"`, `"`)
+	// resultOpening is how Read's JSON result began, {"content": ".
+	resultOpening = regexp.MustCompile(`^\s*\{\s*"content"\s*:\s*"`)
+)
+
+// unescapeDisplay undoes the escapes a JSON string shows (\\, \n, \t and \"),
+// first dropping the opening of a JSON Read result, so a display copied with
+// its escapes reads as the lines it showed.
+func unescapeDisplay(s string) string {
+	return displayEscapes.Replace(resultOpening.ReplaceAllString(s, ""))
+}
+
 // readEcho reports whether content is Read's display of a file rather than a
 // file's text: two or more lines numbered consecutively as Read shows them,
 // either as content itself or as the string content of a JSON object (Read's
@@ -176,8 +229,13 @@ func readEcho(content string) bool {
 	return numberedLines(content)
 }
 
+// numberedLines says whether s is lines numbered consecutively as Read
+// shows them, with or without the bracketed notes Read puts after them.
 func numberedLines(s string) bool {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for len(lines) > 0 && isNote(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
 	if len(lines) < 2 {
 		return false
 	}
@@ -194,6 +252,11 @@ func numberedLines(s string) bool {
 		}
 	}
 	return true
+}
+
+// isNote says whether line is a bracketed note of a text result.
+func isNote(line string) bool {
+	return strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")
 }
 
 // shownNumber is the line number a Read display puts in front of line: cat

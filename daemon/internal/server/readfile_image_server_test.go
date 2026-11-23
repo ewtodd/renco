@@ -233,11 +233,8 @@ func TestReadFileAttachesTheImage(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %v", rows)
 	}
-	res := decodeRow(t, rows[0])
-	img := obj(res, "image")
-	if res["error"] != nil || !strings.Contains(str(res, "content"), "attached to this result") ||
-		img == nil || str(img, "mime") != "image/png" || str(img, "name") != "pic.png" || str(img, "id") == "" {
-		t.Fatalf("the read = %v", res)
+	if !strings.HasPrefix(rows[0], "Read image 'pic.png' (image/png, ") || !strings.HasSuffix(rows[0], " bytes). The image is attached to this result.") {
+		t.Fatalf("the read = %q", rows[0])
 	}
 	text, parts := toolRowParts(t, fake, 1)
 	if len(parts) != 2 || !strings.Contains(text, "attached to this result") {
@@ -264,7 +261,7 @@ func TestReadFileAttachesTheImage(t *testing.T) {
 			continue
 		}
 		list := objs(m, "images")
-		if len(list) != 1 || str(list[0], "id") != str(img, "id") || str(list[0], "mime") != "image/png" {
+		if len(list) != 1 || str(list[0], "id") == "" || str(list[0], "mime") != "image/png" || str(list[0], "name") != "pic.png" {
 			t.Fatalf("the row's images = %v", m["images"])
 		}
 	}
@@ -371,6 +368,9 @@ func TestABadImageFailsTheReadNotTheDaemon(t *testing.T) {
 	}
 }
 
+// rendered is the note under an .svg Read whose drawing is attached.
+const rendered = "[the drawing, rendered, is attached to this result]"
+
 // Text that merely looks like an image reads as text (owner, 2026-11-06): a
 // file whose bytes start "BM25", markdown or code that mentions <svg>, and
 // images.go itself — Read's own source, which holds the string. A real
@@ -423,26 +423,26 @@ func TestReadFileReadsTextThatMerelyLooksLikeAnImage(t *testing.T) {
 		t.Fatalf("rows = %v", rows)
 	}
 	for i, name := range []string{"BM25.txt", "notes.md", "icon.tsx", "page.html", "images.go", "pict.svg"} {
-		res := decodeRow(t, rows[i])
-		if res["error"] != nil {
-			t.Fatalf("Read(%s) = %v; plain text, and images.go among it, must read", name, res)
+		res := rows[i]
+		if !strings.HasPrefix(res, "     1\t") {
+			t.Fatalf("Read(%s) = %.200q; plain text, and images.go among it, must read", name, res)
 		}
-		if !strings.Contains(str(res, "content"), strings.TrimSpace(strings.SplitN(files[name], "\n", 2)[0])) {
-			t.Fatalf("Read(%s) did not read the source: %.200v", name, res)
+		if !strings.Contains(res, strings.TrimSpace(strings.SplitN(files[name], "\n", 2)[0])) {
+			t.Fatalf("Read(%s) did not read the source: %.200q", name, res)
 		}
-		if name != "pict.svg" && obj(res, "image") != nil {
-			t.Fatalf("Read(%s) attached an image: %v", name, res)
+		if name != "pict.svg" && strings.Contains(res, rendered) {
+			t.Fatalf("Read(%s) attached an image: %.200q", name, res)
 		}
 	}
 	// The .svg: its source is what came back, and, with rsvg-convert on PATH
 	// and vision on, the render rides the result too.
-	svg := decodeRow(t, rows[5])
-	if !strings.Contains(str(svg, "content"), "<svg") {
-		t.Fatalf("the .svg did not read as source: %.300v", svg)
+	svg := rows[5]
+	if !strings.Contains(svg, "<svg") {
+		t.Fatalf("the .svg did not read as source: %.300q", svg)
 	}
 	render, _ := exec.LookPath("rsvg-convert")
-	if (render != "") != (obj(svg, "image") != nil) {
-		t.Fatalf("rsvg-convert %q but the .svg image = %v", render, obj(svg, "image"))
+	if (render != "") != strings.HasSuffix(svg, "\n"+rendered) {
+		t.Fatalf("rsvg-convert %q but the .svg read = %q", render, svg)
 	}
 }
 
@@ -478,8 +478,7 @@ func TestASVGFileReadsWithoutVision(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %v", rows)
 	}
-	res := decodeRow(t, rows[0])
-	if res["error"] != nil || res["image"] != nil || !strings.Contains(str(res, "content"), "<svg") {
-		t.Fatalf("a .svg without vision = %v", res)
+	if res := rows[0]; !strings.HasPrefix(res, "     1\t<?xml") || strings.Contains(res, rendered) || !strings.Contains(res, "<svg") {
+		t.Fatalf("a .svg without vision = %q", res)
 	}
 }

@@ -311,10 +311,12 @@ func runBackground(env *Env, cwd, command string) (string, error) {
 	p, _ := env.State.lookupProc(id)
 	out := map[string]any{"bash_id": id, "status": "running", "pid": p.pid,
 		"note": "Started in the background. BashOutput with this bash_id shows its output; a message arrives here when it ends."}
+	text := fmt.Sprintf("Started in the background as %s (pid %d). BashOutput with bash_id %s shows its output; a message arrives here when it ends.", id, p.pid, id)
 	if !env.AsyncDelivery {
 		out["note"] = "Started in the background. Nothing can tell you when it ends in this run, so check on it with BashOutput."
+		text = fmt.Sprintf("Started in the background as %s (pid %d). Nothing can tell you when it ends in this run, so check on it with BashOutput and bash_id %s.", id, p.pid, id)
 	}
-	return jsonResult(out)
+	return textResult(env, text, out)
 }
 
 type bashOutputTool struct{}
@@ -323,7 +325,8 @@ func (bashOutputTool) Schema() provider.Tool {
 	return provider.Tool{Type: "function", Function: provider.ToolFunction{
 		Name: "BashOutput",
 		Description: "Look at a command started with Bash's run_in_background: what it has printed since you last looked (standard output and error together), " +
-			"whether it is still running, and its exit code once it has ended. Each call shows only output that is new. " +
+			"whether it is still running, and its exit code once it has ended: the new output, then a line in brackets saying how the command stands. " +
+			"Each call shows only output that is new. " +
 			"With filter, only the new lines matching that regular expression are shown; the others are passed over for good. " +
 			"After a command has ended, reading it here also takes the place of the message that says it ended.",
 		Parameters: json.RawMessage(`{
@@ -374,14 +377,31 @@ func (bashOutputTool) Run(_ context.Context, env *Env, raw json.RawMessage) (str
 		text = cutMiddle(text)
 	}
 	out := map[string]any{"bash_id": p.id, "status": procStatus(exited, killed, code), "output": text}
+	status := "[" + p.id + " still running]"
+	switch {
+	case killed:
+		status = "[" + p.id + " killed]"
+	case exited:
+		status = fmt.Sprintf("[%s exited with code %d]", p.id, code)
+	}
 	if exited {
 		out["exit_code"] = code
 		st.consume(p)
 	}
+	lost := ""
 	if dropped > 0 {
 		out["note"] = fmt.Sprintf("%d bytes it printed before this output were dropped unread: only the latest %d are kept.", dropped, procBufferMax)
+		lost = fmt.Sprintf("[%d bytes printed before this were dropped unread; only the latest %d are kept]", dropped, procBufferMax)
 	}
-	return jsonResult(out)
+	shown := text
+	switch {
+	case shown != "":
+	case filter != nil:
+		shown = "[no new lines match the filter]"
+	default:
+		shown = "[no new output]"
+	}
+	return textResult(env, joinLines(lost, shown, status), out)
 }
 
 // cutMiddle keeps the head and tail of text around a notice of what was left

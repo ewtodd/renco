@@ -106,7 +106,21 @@ func (globTool) Run(ctx context.Context, env *Env, args json.RawMessage) (string
 	if shown == nil {
 		shown = []string{}
 	}
-	return jsonResult(map[string]any{"files": shown, "total_count": len(all), "truncated": len(all) > len(shown)})
+	fields := map[string]any{"files": shown, "total_count": len(all), "truncated": len(all) > len(shown)}
+	if len(all) == 0 {
+		return textResult(env, "No files match.", fields)
+	}
+	return textResult(env, joinLines(strings.Join(shown, "\n"),
+		cutNote(len(shown), len(all), "files", "narrow the pattern or the path for the rest")), fields)
+}
+
+// cutNote is the note under a list cut short: "[100 of 340 files; ...]",
+// or "" when nothing was left out.
+func cutNote(shown, total int, what, more string) string {
+	if shown >= total {
+		return ""
+	}
+	return fmt.Sprintf("[%d of %d %s; %s]", shown, total, what, more)
 }
 
 // splitGlobRoot splits an absolute (or ~/) pattern at its first segment
@@ -415,7 +429,11 @@ func (grepTool) Run(ctx context.Context, env *Env, raw json.RawMessage) (string,
 		if shown == nil {
 			shown = []string{}
 		}
-		return jsonResult(map[string]any{"files": shown, "total_count": len(files), "truncated": len(files) > len(shown)})
+		fields := map[string]any{"files": shown, "total_count": len(files), "truncated": len(files) > len(shown)}
+		if len(files) == 0 {
+			return textResult(env, grepNone, fields)
+		}
+		return textResult(env, joinLines(strings.Join(shown, "\n"), cutNote(len(shown), len(files), "files", grepMore)), fields)
 	case "count":
 		out, err := runRg(ctx, env, append(rgArgs, "--count", "--with-filename", "--null", "--sort", "path", "--", a.pattern, abs)...)
 		if err != nil {
@@ -437,7 +455,15 @@ func (grepTool) Run(ctx context.Context, env *Env, raw json.RawMessage) (string,
 			total += c
 		}
 		shown := counts[:min(len(counts), a.limit)]
-		return jsonResult(map[string]any{"counts": shown, "total_matches": total, "files": len(counts), "truncated": len(counts) > len(shown)})
+		fields := map[string]any{"counts": shown, "total_matches": total, "files": len(counts), "truncated": len(counts) > len(shown)}
+		if len(counts) == 0 {
+			return textResult(env, grepNone, fields)
+		}
+		lines := make([]string, len(shown))
+		for i, c := range shown {
+			lines[i] = c.Path + ":" + strconv.Itoa(c.Count)
+		}
+		return textResult(env, joinLines(strings.Join(lines, "\n"), cutNote(len(shown), len(counts), "files", grepMore)), fields)
 	}
 	if a.around > 0 {
 		rgArgs = append(rgArgs, "-C", strconv.Itoa(a.around))
@@ -463,8 +489,17 @@ func (grepTool) Run(ctx context.Context, env *Env, raw json.RawMessage) (string,
 		}
 	}
 	text, shown := grepContent(kept, !isDir, a.numbers, a.after+a.before+a.around > 0, a.limit)
-	return jsonOut(map[string]any{"content": text, "matches": matches, "truncated": shown < len(kept)}), nil
+	fields := map[string]any{"content": text, "matches": matches, "truncated": shown < len(kept)}
+	if len(kept) == 0 {
+		return textResult(env, grepNone, fields)
+	}
+	return textResult(env, joinLines(text, cutNote(shown, len(kept), "lines", grepMore)), fields)
 }
+
+const (
+	grepNone = "No matches."
+	grepMore = "raise head_limit for the rest"
+)
 
 // newestFirst orders paths by modification time, the newest first.
 func newestFirst(env *Env, paths []string) []string {

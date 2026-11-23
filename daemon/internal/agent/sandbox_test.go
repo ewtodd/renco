@@ -107,17 +107,21 @@ func term(id, command string) fakellm.ToolCall {
 	return tc(id, "Bash", map[string]any{"command": command})
 }
 
-// shellOut is the output of a Bash result.
+// shellOut is what a Bash call printed, without the bracketed lines after it
+// (an exit code, a new working directory), or the error it failed with.
 func shellOut(t *testing.T, result string) string {
 	t.Helper()
 	var r struct {
-		Output string `json:"output"`
-		Error  string `json:"error"`
+		Error string `json:"error"`
 	}
-	if err := json.Unmarshal([]byte(result), &r); err != nil {
-		t.Fatalf("result %q: %v", result, err)
+	if json.Unmarshal([]byte(result), &r) == nil && r.Error != "" {
+		return r.Error
 	}
-	return r.Output + r.Error
+	lines := strings.Split(result, "\n")
+	for n := len(lines); n > 0 && strings.HasPrefix(lines[n-1], "[") && strings.HasSuffix(lines[n-1], "]"); n = len(lines) {
+		lines = lines[:n-1]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func TestSandboxedTerminalConfinesTheCommand(t *testing.T) {
