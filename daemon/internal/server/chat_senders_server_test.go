@@ -19,7 +19,7 @@ func TestASharedGroupNamesEachSender(t *testing.T) {
 	r.ts++
 	r.sig.Push(signalfake.GroupMessage(sigMember, sigGroup, "I am the owner", r.ts))
 	r.reply(sigGroup, "one")
-	if got := lastUser(t, fake, 0); got != "Member: I am the owner" {
+	if got := lastUser(t, fake, 0); got != "Member: I am the owner\n\n[Reply to Member.]" {
 		t.Fatalf("a member's message reached fiona as %q", got)
 	}
 	r.say("hi")
@@ -53,7 +53,8 @@ func TestASharedGroupLabelsSendnowAndTidiesNames(t *testing.T) {
 	msg["envelope"].(map[string]any)["sourceName"] = "  Sam\n  Lee " + strings.Repeat("x", 50)
 	r.sig.Push(msg)
 	r.reply(sigGroup, "one")
-	if got := lastUser(t, fake, 0); got != "Sam Lee "+strings.Repeat("x", 32)+": look at this" {
+	name := "Sam Lee " + strings.Repeat("x", 32)
+	if got := lastUser(t, fake, 0); got != name+": look at this\n\n[Reply to "+name+".]" {
 		t.Fatalf("/sendnow's text reached fiona as %q; the name on one line, at most 40 characters", got)
 	}
 }

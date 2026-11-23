@@ -260,6 +260,12 @@ UPDATE schema_version SET version = 19;`,
 	PRIMARY KEY (session_id, path)
 );
 UPDATE schema_version SET version = 20;`,
+	// v21: in a group chat several people share, who a queued message is
+	// from, and whom a worker works for, so a turn that runs from the queue
+	// and a worker's report name them after a restart.
+	`ALTER TABLE queue ADD COLUMN senders TEXT;
+ALTER TABLE sessions ADD COLUMN requester TEXT;
+UPDATE schema_version SET version = 21;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -517,6 +523,30 @@ func marshalImages(imgs []Image) any {
 		return nil
 	}
 	return string(b)
+}
+
+// marshalNames is a column of names as JSON; none stays NULL.
+func marshalNames(names []string) any {
+	if len(names) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(names)
+	if err != nil {
+		return nil
+	}
+	return string(b)
+}
+
+// unmarshalNames reads a column of names ("" or NULL for none).
+func unmarshalNames(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // unmarshalImages reads an images column ("" or NULL for none).

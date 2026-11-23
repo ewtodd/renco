@@ -150,51 +150,80 @@ func (k *workerLink) label() string {
 	return string(t)
 }
 
+// requester is whom the worker works for (Store.Requester). Only a group
+// session every member shares names the people its turns answer, so for any
+// other chat it is nil and the worker's messages are as they were.
+func (k *workerLink) requester() []string {
+	who, err := k.l.srv.st.Requester(context.Background(), k.l.id)
+	if err != nil {
+		log.Printf("relay: whom worker %s works for: %v", k.l.id, err)
+	}
+	return who
+}
+
+// forWho is ", for <people>" naming who, or "" for nobody.
+func forWho(who []string) string {
+	if len(who) == 0 {
+		return ""
+	}
+	return ", for " + people(who)
+}
+
+// prefix leads the worker's approvals and questions in its chat.
+func (k *workerLink) prefix() string {
+	if who := k.requester(); len(who) > 0 {
+		return "Worker " + k.label() + " (for " + people(who) + "): "
+	}
+	return "Worker " + k.label() + ": "
+}
+
 func (k *workerLink) turnStart() {}
 
 func (k *workerLink) turnEnd(status, content, errMsg string) {
 	if k.l.driver != nil && k.l.srv.cfg.Gateway.SingleUser {
 		return // one person: they are at the terminal and saw it there
 	}
+	who := k.requester()
 	head := "[worker " + k.label() + " (" + k.l.id + ")"
 	var text string
 	switch status {
 	case "done":
-		text = head + " finished]\n" + content
+		text = head + " finished" + forWho(who) + "]\n" + content
 	case "error":
-		text = head + " failed: " + errMsg + "]"
+		text = head + " failed" + forWho(who) + ": " + errMsg + "]"
 	case "interrupted":
-		text = head + " was stopped]"
+		text = head + " was stopped" + forWho(who) + "]"
 	default:
 		return // a steered turn is followed by the steer's own
 	}
 	cs := k.cs
-	cs.work.push(func() { cs.hub.notify(cs, text) })
+	cs.work.push(func() { cs.hub.notify(cs, text, who) })
 }
 
 func (k *workerLink) approval(id string, req approval.Request, choices []string) {
 	if k.l.driver == nil {
-		k.cs.askApproval(k.l, id, req, choices, "Worker "+k.label()+": ")
+		k.cs.askApproval(k.l, id, req, choices, k.prefix())
 	}
 }
 
 func (k *workerLink) question(id string, q tools.Question) {
 	if k.l.driver == nil {
-		k.cs.askQuestion(k.l, id, q, "Worker "+k.label()+": ")
+		k.cs.askQuestion(k.l, id, q, k.prefix())
 	}
 }
 
 func (k *workerLink) closed(id string) { k.cs.dropPending(id) }
 
-// notify gives a chat's session a notice turn (queued if it is busy).
-func (h *chatHub) notify(cs *chatState, text string) {
+// notify gives a chat's session a notice turn that answers who (queued if it
+// is busy).
+func (h *chatHub) notify(cs *chatState, text string, who []string) {
 	s := h.srv
 	cs.sessMu.Lock()
 	defer cs.sessMu.Unlock()
 	for range 3 {
 		l, err := s.chatLive(s.base, cs)
 		if err == nil {
-			if err = l.notice(text); errors.Is(err, errUnloaded) {
+			if err = l.notice(text, who); errors.Is(err, errUnloaded) {
 				continue // a finishing turn closed it first
 			}
 		}
@@ -206,7 +235,7 @@ func (h *chatHub) notify(cs *chatState, text string) {
 }
 
 // notice is a notice turn: run now if the session is idle, else queued.
-func (l *live) notice(text string) error {
+func (l *live) notice(text string, who []string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.unloaded {
@@ -215,7 +244,7 @@ func (l *live) notice(text string) error {
 	if l.closing {
 		return errors.New("the daemon is shutting down")
 	}
-	l.noticeLocked(text)
+	l.noticeLocked(text, who)
 	return nil
 }
 
@@ -357,8 +386,9 @@ func relayJSON(v map[string]any) string {
 
 func relayFail(msg string) string { return relayJSON(map[string]any{"success": false, "error": msg}) }
 
-// relay answers one relay tool call of the chat with the given stamp.
-func (s *Server) relay(ctx context.Context, stamp string, raw json.RawMessage) string {
+// relay answers one relay tool call of the chat with the given stamp, made in
+// a turn that answers who (live.answering).
+func (s *Server) relay(ctx context.Context, stamp string, who []string, raw json.RawMessage) string {
 	var a relayArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return relayFail("invalid arguments: " + err.Error())
@@ -367,7 +397,7 @@ func (s *Server) relay(ctx context.Context, stamp string, raw json.RawMessage) s
 	case "list":
 		return s.relayList(ctx, stamp, a)
 	case "send":
-		return s.relaySendTo(ctx, stamp, a)
+		return s.relaySendTo(ctx, stamp, who, a)
 	case "status", "stop", "detach", "report":
 		w, errText := s.relayWorker(ctx, stamp, a.Session)
 		if errText != "" {
@@ -508,7 +538,7 @@ func (s *Server) handoff(ctx context.Context, l *live) (any, *rpcError) {
 		title = workerUntitled
 	}
 	text := fmt.Sprintf("[worker %s (%s) handed to this chat from the terminal; it is %s]", title, l.id, state)
-	cs.work.push(func() { cs.hub.notify(cs, text) })
+	cs.work.push(func() { cs.hub.notify(cs, text, nil) })
 	return map[string]any{"session": l.id}, nil
 }
 
@@ -714,7 +744,7 @@ func (s *Server) relayStatus(ctx context.Context, w store.Session) (string, map[
 	return relayJSON(res), res
 }
 
-func (s *Server) relaySendTo(ctx context.Context, stamp string, a relayArgs) string {
+func (s *Server) relaySendTo(ctx context.Context, stamp string, who []string, a relayArgs) string {
 	msg := strings.TrimSpace(a.Message)
 	if msg == "" {
 		return relayFail("message is required")
@@ -763,6 +793,14 @@ func (s *Server) relaySendTo(ctx context.Context, stamp string, a relayArgs) str
 		}
 	}
 	if err := s.st.SetRelayBinding(ctx, stamp, id); err != nil {
+		return relayFail(err.Error())
+	}
+	// The worker works for the people this turn answers. A send from a chat
+	// that does not own it names nobody: its reports go to the owner.
+	if owner != stamp {
+		who = nil
+	}
+	if err := s.st.SetRequester(ctx, id, who); err != nil {
 		return relayFail(err.Error())
 	}
 	for range 3 {

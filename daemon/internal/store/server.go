@@ -29,42 +29,49 @@ func (s *Store) UpdateSessionSettings(ctx context.Context, id, model, effort, mo
 // QueueItem is one pending send. Kind is "user" or "notice". Created is the
 // message's own send time: a Signal timestamp when there is one, otherwise
 // when it entered the queue. Images are the image references the turn is to
-// attach (nil: none).
+// attach (nil: none). Senders are the people it is from, in a group chat
+// several share (nil: nobody named).
 type QueueItem struct {
 	ID, Kind, Text string
 	Created        time.Time
 	Images         []Image
+	Senders        []string
 }
 
 // QueuePush appends an item to the session's queue, stamped with now.
 func (s *Store) QueuePush(ctx context.Context, sessionID, kind, text string) (QueueItem, error) {
-	return s.queuePush(ctx, sessionID, kind, text, time.Now(), nil)
+	return s.queuePush(ctx, sessionID, kind, text, time.Now(), nil, nil)
 }
 
 // QueuePushAt appends an item with the message's own send time.
 func (s *Store) QueuePushAt(ctx context.Context, sessionID, kind, text string, sentAt time.Time, images []Image) (QueueItem, error) {
+	return s.QueuePushFrom(ctx, sessionID, kind, text, sentAt, images, nil)
+}
+
+// QueuePushFrom is QueuePushAt for an item from senders (QueueItem.Senders).
+func (s *Store) QueuePushFrom(ctx context.Context, sessionID, kind, text string, sentAt time.Time, images []Image, senders []string) (QueueItem, error) {
 	if sentAt.IsZero() {
 		sentAt = time.Now()
 	}
-	return s.queuePush(ctx, sessionID, kind, text, sentAt, images)
+	return s.queuePush(ctx, sessionID, kind, text, sentAt, images, senders)
 }
 
-func (s *Store) queuePush(ctx context.Context, sessionID, kind, text string, sentAt time.Time, images []Image) (QueueItem, error) {
+func (s *Store) queuePush(ctx context.Context, sessionID, kind, text string, sentAt time.Time, images []Image, senders []string) (QueueItem, error) {
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
 		return QueueItem{}, err
 	}
-	it := QueueItem{ID: "q_" + hex.EncodeToString(b), Kind: kind, Text: text, Created: sentAt, Images: images}
+	it := QueueItem{ID: "q_" + hex.EncodeToString(b), Kind: kind, Text: text, Created: sentAt, Images: images, Senders: senders}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO queue (id, session_id, kind, text, created, images) VALUES (?, ?, ?, ?, ?, ?)`,
-		it.ID, sessionID, kind, text, formatTime(it.Created), marshalImages(images))
+		`INSERT INTO queue (id, session_id, kind, text, created, images, senders) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		it.ID, sessionID, kind, text, formatTime(it.Created), marshalImages(images), marshalNames(senders))
 	return it, err
 }
 
 // QueueItems returns the session's queue, oldest first.
 func (s *Store) QueueItems(ctx context.Context, sessionID string) ([]QueueItem, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, kind, text, created, images FROM queue WHERE session_id = ? ORDER BY n`, sessionID)
+		`SELECT id, kind, text, created, images, senders FROM queue WHERE session_id = ? ORDER BY n`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,14 +79,15 @@ func (s *Store) QueueItems(ctx context.Context, sessionID string) ([]QueueItem, 
 	var out []QueueItem
 	for rows.Next() {
 		var it QueueItem
-		var created, images sql.NullString
-		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &created, &images); err != nil {
+		var created, images, senders sql.NullString
+		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &created, &images, &senders); err != nil {
 			return nil, err
 		}
 		if it.Created, err = parseTime(created.String); err != nil {
 			return nil, err
 		}
 		it.Images = unmarshalImages(images.String)
+		it.Senders = unmarshalNames(senders.String)
 		out = append(out, it)
 	}
 	return out, rows.Err()
@@ -430,10 +438,29 @@ func (s *Store) SetRelayBinding(ctx context.Context, chat, id string) error {
 }
 
 // SetOwner records the chat that drives a session when no terminal does; an
-// empty chat clears it.
+// empty chat clears it. It clears the requester too: those were people of
+// the chat that owned it before.
 func (s *Store) SetOwner(ctx context.Context, id, chat string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET owner = ? WHERE id = ?`, nullStr(chat), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET owner = ?, requester = NULL WHERE id = ?`, nullStr(chat), id)
 	return err
+}
+
+// SetRequester records whom a worker works for: the people of its owning
+// chat whose relay send last fed it (nil clears it).
+func (s *Store) SetRequester(ctx context.Context, id string, who []string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET requester = ? WHERE id = ?`, marshalNames(who), id)
+	return err
+}
+
+// Requester is what SetRequester last recorded for session id (nil: nobody,
+// or no such session).
+func (s *Store) Requester(ctx context.Context, id string) ([]string, error) {
+	var who sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT requester FROM sessions WHERE id = ?`, id).Scan(&who)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return unmarshalNames(who.String), err
 }
 
 // QueuedWorkers lists the sessions a chat owns that have queued messages.

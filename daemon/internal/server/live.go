@@ -75,6 +75,8 @@ type live struct {
 	hasSteer            bool
 	steerSentAt         time.Time              // when the first queued/steered message was sent
 	steerImages         []store.Image          // the images the steered messages attach
+	steerFrom           []string               // the people the steered messages are from
+	answering           []string               // the people the running turn answers (replyCue)
 	reads               []heldRead             // what readAt was given while a turn or compaction ran
 	nudges              map[string]*time.Timer // request id -> the pending desktop nudge
 	waiting             bool                   // the queue waits for a turn that ends done, or queue.steer
@@ -160,12 +162,15 @@ func (l *live) sendTail(c *conn) {
 
 // ---- turns (mu held unless noted) ----
 
-func (l *live) startTurn(text string) { l.startTurnAt(text, time.Now(), nil) }
+func (l *live) startTurn(text string) { l.startTurnAt(text, time.Now(), nil, nil) }
 
-func (l *live) startTurnAt(text string, sentAt time.Time, images []store.Image) {
+// startTurnAt runs a turn that answers the people who (nil: nobody named).
+func (l *live) startTurnAt(text string, sentAt time.Time, images []store.Image, who []string) {
 	if sentAt.IsZero() {
 		sentAt = time.Now()
 	}
+	l.answering = who
+	cue := replyCue(who)
 	l.nameSession(text)
 	if l.chat != nil {
 		l.chat.turnStart()
@@ -178,7 +183,7 @@ func (l *live) startTurnAt(text string, sentAt time.Time, images []store.Image) 
 	l.sess.Begin() // a steer or interrupt from here on reaches this Send
 	go func() {
 		defer l.srv.turns.Done()
-		res, err := l.sess.SendMediaAt(ctx, text, images, sentAt, l.onAgent)
+		res, err := l.sess.SendMediaAt(ctx, text, images, sentAt, cue, l.onAgent)
 		cancel()
 		l.finish(res, err)
 		l.srv.indexAfterTurn(l.id)
@@ -306,6 +311,10 @@ func (l *live) finish(res agent.Result, err error) {
 		l.chat.turnEnd(status, res.Content, msg)
 	}
 	l.running, l.turnCancel, l.tail = false, nil, nil
+	if status == "steered" {
+		// A steered turn's reply reaches no one, so the steer answers its people too.
+		l.steerFrom = addNames(l.answering, l.steerFrom...)
+	}
 	switch status {
 	case "done":
 		l.waiting = false
@@ -405,9 +414,9 @@ func (l *live) next() {
 		return
 	}
 	if l.hasSteer {
-		text, sentAt, images := l.steer, l.steerSentAt, l.steerImages
-		l.steer, l.hasSteer, l.steerSentAt, l.steerImages = "", false, time.Time{}, nil
-		l.startTurnAt(text, sentAt, images)
+		text, sentAt, images, who := l.steer, l.steerSentAt, l.steerImages, l.steerFrom
+		l.steer, l.hasSteer, l.steerSentAt, l.steerImages, l.steerFrom = "", false, time.Time{}, nil, nil
+		l.startTurnAt(text, sentAt, images, who)
 		return
 	}
 	if l.waiting {
@@ -444,19 +453,19 @@ func (l *live) next() {
 		return
 	}
 	l.emitQueue()
-	l.startTurnAt(text, queueSentAt(take[0]), take[0].Images)
+	l.startTurnAt(text, queueSentAt(take[0]), take[0].Images, take[0].Senders)
 }
 
 // send is turn.send (and /commit): start with the current time. Returns
 // started, the queued item id, steered.
 func (l *live) send(text, mode string) (bool, string, bool, error) {
-	return l.sendAt(text, mode, time.Now(), nil)
+	return l.sendAt(text, mode, time.Now(), nil, nil)
 }
 
 // sendAt is send with the message's own send time: start at once when idle,
 // else queue or steer. The time follows the message through the queue and
-// into its later turn, with its images.
-func (l *live) sendAt(text, mode string, sentAt time.Time, images []store.Image) (bool, string, bool, error) {
+// into its later turn, with its images and who, the people it is from.
+func (l *live) sendAt(text, mode string, sentAt time.Time, images []store.Image, who []string) (bool, string, bool, error) {
 	if sentAt.IsZero() {
 		sentAt = time.Now()
 	}
@@ -470,17 +479,17 @@ func (l *live) sendAt(text, mode string, sentAt time.Time, images []store.Image)
 	}
 	switch {
 	case !l.running && !l.compacting:
-		l.startTurnAt(text, sentAt, images)
+		l.startTurnAt(text, sentAt, images, who)
 		return true, "", false, nil
 	case mode == "now" && l.running:
-		l.steerAt(text, sentAt, images)
+		l.steerAt(text, sentAt, images, who)
 		return false, "", true, nil
 	default:
 		kind := "user"
 		if mode == "step" {
 			kind = "step"
 		}
-		it, err := l.srv.st.QueuePushAt(context.Background(), l.id, kind, text, sentAt, images)
+		it, err := l.srv.st.QueuePushFrom(context.Background(), l.id, kind, text, sentAt, images, who)
 		if err != nil {
 			return false, "", false, err
 		}
@@ -525,7 +534,7 @@ func (l *live) stepEnded() {
 		return
 	}
 	l.emitQueue()
-	l.steerAt(strings.Join(texts, "\n\n"), sentAt, images)
+	l.steerAt(strings.Join(texts, "\n\n"), sentAt, images, nil)
 }
 
 // isReceipt says whether a queue text is one of the daemon's tagged
@@ -536,20 +545,21 @@ func isReceipt(text string) bool {
 
 // steerWith ends the running turn after its running tools finish and runs
 // text next, ahead of the queue, stamped with the current time.
-func (l *live) steerWith(text string) { l.steerAt(text, time.Now(), nil) }
+func (l *live) steerWith(text string) { l.steerAt(text, time.Now(), nil, nil) }
 
-// steerAt is steerWith for a message sent at sentAt with its images. The
-// first message's time is the one the joined steer turn uses, and its images
-// are the turn's.
-func (l *live) steerAt(text string, sentAt time.Time, images []store.Image) {
+// steerAt is steerWith for a message sent at sentAt with its images, from the
+// people who. The first message's time is the one the joined steer turn
+// uses, and its images are the turn's.
+func (l *live) steerAt(text string, sentAt time.Time, images []store.Image, who []string) {
 	if sentAt.IsZero() {
 		sentAt = time.Now()
 	}
 	if l.hasSteer {
 		l.steer += "\n\n" + text
 		l.steerImages = append(l.steerImages, images...)
+		l.steerFrom = addNames(l.steerFrom, who...)
 	} else {
-		l.steer, l.hasSteer, l.steerSentAt, l.steerImages = text, true, sentAt, images
+		l.steer, l.hasSteer, l.steerSentAt, l.steerImages, l.steerFrom = text, true, sentAt, images, addNames(nil, who...)
 	}
 	if l.stop == stopNone {
 		l.stop = stopSteer
@@ -576,9 +586,11 @@ func (l *live) steerQueue(all bool) (started, steered bool, err error) {
 	}
 	texts, ids := make([]string, len(items)), make([]string, len(items))
 	var images []store.Image
+	var who []string
 	for i, it := range items {
 		texts[i], ids[i] = it.Text, it.ID
 		images = append(images, it.Images...)
+		who = addNames(who, it.Senders...)
 	}
 	if err := l.srv.st.QueueRemove(context.Background(), l.id, ids...); err != nil {
 		return false, false, err
@@ -587,10 +599,10 @@ func (l *live) steerQueue(all bool) (started, steered bool, err error) {
 	text := strings.Join(texts, "\n\n")
 	sentAt := queueSentAt(items[0])
 	if !l.running {
-		l.startTurnAt(text, sentAt, images)
+		l.startTurnAt(text, sentAt, images, who)
 		return true, false, nil
 	}
-	l.steerAt(text, sentAt, images)
+	l.steerAt(text, sentAt, images, who)
 	return false, true, nil
 }
 
@@ -639,16 +651,17 @@ func (l *live) drainNotices() {
 	if l.closing || l.unloaded || len(texts) == 0 {
 		return
 	}
-	l.noticeLocked(strings.Join(texts, "\n\n"))
+	l.noticeLocked(strings.Join(texts, "\n\n"), nil)
 }
 
-// noticeLocked runs text as a turn if the session is idle, else queues it.
-func (l *live) noticeLocked(text string) {
+// noticeLocked runs text as a turn that answers who if the session is idle,
+// else queues it.
+func (l *live) noticeLocked(text string, who []string) {
 	if !l.running && !l.compacting && !l.waiting {
-		l.startTurn(text)
+		l.startTurnAt(text, time.Now(), nil, who)
 		return
 	}
-	if _, err := l.srv.st.QueuePush(context.Background(), l.id, "notice", text); err != nil {
+	if _, err := l.srv.st.QueuePushFrom(context.Background(), l.id, "notice", text, time.Now(), nil, who); err != nil {
 		l.emit("notice", map[string]any{"level": "error", "text": "queueing a notice: " + err.Error()})
 		return
 	}

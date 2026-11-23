@@ -482,12 +482,12 @@ type Result struct {
 // Send runs one turn and stamps the user message with the time this call
 // began.
 func (s *Session) Send(ctx context.Context, text string, onEvent func(Event)) (Result, error) {
-	return s.SendMediaAt(ctx, text, nil, time.Now(), onEvent)
+	return s.SendMediaAt(ctx, text, nil, time.Now(), "", onEvent)
 }
 
 // SendAt is Send with the message's own send time.
 func (s *Session) SendAt(ctx context.Context, text string, sentAt time.Time, onEvent func(Event)) (Result, error) {
-	return s.SendMediaAt(ctx, text, nil, sentAt, onEvent)
+	return s.SendMediaAt(ctx, text, nil, sentAt, "", onEvent)
 }
 
 // ReadAt stores text as a user row without running a turn: a message the
@@ -549,8 +549,10 @@ func (s *Session) PrefillRequest(ctx context.Context, model string) (req provide
 // SendMediaAt is Send with the images the turn's user message attaches. Each
 // becomes an image part after the text on the wire and is stored with the
 // user row. A transcript carrying images the active model cannot take fails
-// the turn with that as its error.
-func (s *Session) SendMediaAt(ctx context.Context, text string, images []store.Image, sentAt time.Time, onEvent func(Event)) (Result, error) {
+// the turn with that as its error. cue, when not "", is the last line of the
+// user message's API copy, after every note, and is stored with them (the
+// people a group chat's turn answers).
+func (s *Session) SendMediaAt(ctx context.Context, text string, images []store.Image, sentAt time.Time, cue string, onEvent func(Event)) (Result, error) {
 	// SendAt runs one turn: the request is built from the stored transcript
 	// (the system prompt, then every stored message in order), plus the new
 	// user message at its send time sentAt. The model may answer directly,
@@ -629,6 +631,9 @@ func (s *Session) SendMediaAt(ctx context.Context, text string, images []store.I
 		if served := r.ModelNote(); served != "" {
 			apiText += "\n\n[Model: your last reply came from " + served + ".]"
 		}
+	}
+	if cue != "" {
+		apiText += "\n\n" + cue
 	}
 	msgs, err := s.build(ctx, apiText, images)
 	if err != nil {

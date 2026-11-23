@@ -563,7 +563,9 @@ func (s *Server) chatRunner(r *agent.Runner, stamp string, l *live) {
 	}
 	r.Tools = s.regChat
 	r.AsyncDelivery = false
-	r.Relay = func(ctx context.Context, args json.RawMessage) string { return s.relay(ctx, stamp, args) }
+	r.Relay = func(ctx context.Context, args json.RawMessage) string {
+		return s.relay(ctx, stamp, l.answeringNow(), args)
+	}
 	if s.chats != nil {
 		r.SendFile = func(ctx context.Context, text, name, mime string, data []byte) error {
 			return s.chats.state(stamp).sendFile(ctx, text, name, mime, data)
@@ -732,7 +734,9 @@ func (h *chatHub) handle(data []byte) {
 	if name, args, ok := parseCommand(in.Text); ok {
 		ts := in.Timestamp
 		if name == "sendnow" {
-			args = fromSender(in, args)
+			text, who := fromSender(in, args), senders(in)
+			cs.cmds.push(func() { h.sendnow(cs, text, ts, who) })
+			return
 		}
 		if name == "image" {
 			atts := in.Attachments
@@ -779,7 +783,7 @@ func (h *chatHub) message(cs *chatState, in signal.Inbound) {
 	if in.Timestamp > 0 {
 		sentAt = time.UnixMilli(in.Timestamp).In(prompt.LocalZone())
 	}
-	h.deliver(cs, text, images, false, sentAt)
+	h.deliver(cs, text, images, false, sentAt, senders(in))
 }
 
 // read keeps a group message that did not mention the account
@@ -920,8 +924,9 @@ func (h *chatHub) chatSessionModel(cs *chatState) string {
 
 // deliver gives text to the chat's session: a turn if it is idle, else queued
 // (or, with now, steered in). The first message of a chat makes its session.
-// images ride the message: image parts on its turn.
-func (h *chatHub) deliver(cs *chatState, text string, images []store.Image, now bool, sentAt time.Time) (ok bool) {
+// images ride the message: image parts on its turn; who are the people it is
+// from (senders).
+func (h *chatHub) deliver(cs *chatState, text string, images []store.Image, now bool, sentAt time.Time, who []string) (ok bool) {
 	s := h.srv
 	cs.sessMu.Lock()
 	defer cs.sessMu.Unlock()
@@ -933,7 +938,7 @@ func (h *chatHub) deliver(cs *chatState, text string, images []store.Image, now 
 		l, err := s.chatLive(s.base, cs)
 		if err == nil {
 			var queued string
-			_, queued, _, err = l.sendAt(text, mode, sentAt, images)
+			_, queued, _, err = l.sendAt(text, mode, sentAt, images, who)
 			if errors.Is(err, errUnloaded) {
 				continue // a finishing turn closed it first
 			}
@@ -966,13 +971,23 @@ func (h *chatHub) ack(cs *chatState) {
 	}
 }
 
-// fromSender starts text with its sender's name when in's chat is a group
-// session every member shares, so fiona can tell who wrote what: Signal's
-// contact or profile name, else the number or UUID. Elsewhere the text is
-// unchanged.
+// fromSender starts text with its sender's name (senderName) when in's chat is
+// a group session every member shares, so fiona can tell who wrote what.
+// Elsewhere the text is unchanged.
 func fromSender(in signal.Inbound, text string) string {
-	if text == "" || !signal.SharedGroupChat(in.Chat) {
+	name := senderName(in)
+	if text == "" || name == "" {
 		return text
+	}
+	return name + ": " + text
+}
+
+// senderName is the name in's sender goes by in a group session every member
+// shares: Signal's contact or profile name, on one line and at most
+// senderNameMax runes, else the number or UUID. It is "" in any other chat.
+func senderName(in signal.Inbound) string {
+	if !signal.SharedGroupChat(in.Chat) {
+		return ""
 	}
 	name := strings.Join(strings.Fields(in.SenderName), " ")
 	if r := []rune(name); len(r) > senderNameMax {
@@ -981,11 +996,51 @@ func fromSender(in signal.Inbound, text string) string {
 	if name == "" {
 		name = in.Sender
 	}
-	return name + ": " + text
+	return name
 }
 
 // senderNameMax caps a sender's name in fromSender's label.
 const senderNameMax = 40
+
+// senders is the people in is from, for the turn it becomes (replyCue): its
+// sender's name in a group session every member shares, else nobody.
+func senders(in signal.Inbound) []string {
+	if name := senderName(in); name != "" {
+		return []string{name}
+	}
+	return nil
+}
+
+// addNames returns names followed by each of more it does not hold yet, in a
+// new slice: everyone once, in the order they first wrote.
+func addNames(names []string, more ...string) []string {
+	out := slices.Clone(names)
+	for _, n := range more {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// replyCue is the line that ends the model-facing text of a turn answering
+// who, "[Reply to Alice and Bob.]", or "" for nobody. A small model loses
+// track of the sender named at the start of a long turn text; the end is
+// where it looks.
+func replyCue(who []string) string {
+	if len(who) == 0 {
+		return ""
+	}
+	return "[Reply to " + people(who) + ".]"
+}
+
+// people names who as a sentence does: "A", "A and B", "A, B and C".
+func people(who []string) string {
+	if len(who) < 2 {
+		return strings.Join(who, "")
+	}
+	return strings.Join(who[:len(who)-1], ", ") + " and " + who[len(who)-1]
+}
 
 // userText is the text the model sees: the sender in a shared group (see
 // fromSender), the quote the message replies to, the message, and a line for
@@ -1254,8 +1309,6 @@ func (h *chatHub) command(cs *chatState, name, args string, ts int64) {
 			l.stopChat()
 		}
 		cs.say("Fresh session started.")
-	case "sendnow":
-		h.sendnow(cs, args, ts)
 	case "sendall":
 		h.sendall(cs)
 	case "model":
@@ -1372,7 +1425,9 @@ func (h *chatHub) namesApproval(cs *chatState, tok string) bool {
 	return false
 }
 
-func (h *chatHub) sendnow(cs *chatState, text string, ts int64) {
+// sendnow is /sendnow: text from who (senders) steered into the running turn,
+// or with no text the oldest queued message.
+func (h *chatHub) sendnow(cs *chatState, text string, ts int64, who []string) {
 	l, _ := h.current(cs)
 	running := l != nil && l.chatRunning()
 	var sentAt time.Time
@@ -1381,9 +1436,9 @@ func (h *chatHub) sendnow(cs *chatState, text string, ts int64) {
 	}
 	switch {
 	case text != "" && !running:
-		h.deliver(cs, text, nil, false, sentAt)
+		h.deliver(cs, text, nil, false, sentAt, who)
 	case text != "":
-		if h.deliver(cs, text, nil, true, sentAt) {
+		if h.deliver(cs, text, nil, true, sentAt, who) {
 			cs.say("Your queued message was added to the turn in progress.")
 		}
 	case !running:
@@ -1481,6 +1536,13 @@ func (h *chatHub) status(cs *chatState) string {
 }
 
 // ---- live methods for chats ----
+
+// answeringNow is a copy of who the running turn answers (live.answering).
+func (l *live) answeringNow() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.answering)
+}
 
 // chatRunning reports whether a turn is running.
 func (l *live) chatRunning() bool {

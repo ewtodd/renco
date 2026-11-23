@@ -70,6 +70,8 @@ func TestWorkersBecomeSessionsWithAnOwner(t *testing.T) {
 		`DROP TABLE IF EXISTS read_stamps`,
 		`ALTER TABLE messages DROP COLUMN images`,
 		`ALTER TABLE queue DROP COLUMN images`,
+		`ALTER TABLE queue DROP COLUMN senders`,
+		`ALTER TABLE sessions DROP COLUMN requester`,
 	}
 	for _, q := range downgrades {
 		if _, err := db.Exec(q); err != nil {
@@ -79,7 +81,7 @@ func TestWorkersBecomeSessionsWithAnOwner(t *testing.T) {
 	db.Close()
 
 	st = open(t, path)
-	if v, err := st.SchemaVersion(); err != nil || v != 20 {
+	if v, err := st.SchemaVersion(); err != nil || v != 21 {
 		t.Fatalf("schema version %d, %v", v, err)
 	}
 	got, err := st.Session(ctx, worker.ID)

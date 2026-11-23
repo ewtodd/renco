@@ -607,13 +607,29 @@ matches) and starts the same cooldown.
   characters), else their number or UUID. Without names (until 2026-11-11)
   fiona could not tell a shared group's members apart and believed whoever
   said who they were.
+  A turn there that answers people ends its model-facing text, after every
+  note, with `[Reply to <names>.]`: the senders of the messages it carries
+  (queued, `/sendall`, a steer, after the people of the turn it cut off),
+  each once, in the order they wrote ("A, B and C"), from each message's
+  envelope, never its text. It is stored in api_content like the notes and
+  never shown. A worker that a send from such a turn starts or feeds works
+  for that turn's people, the newest send's (`requester` on its session row,
+  so it survives a restart; a send from a chat that does not own it clears
+  it): its notices say `[worker <title> (<id>) finished, for <names>]`
+  (`failed, for <names>: <error>]`, `was stopped, for <names>]`) and their
+  turns end with the cue; its approvals and questions start `Worker <title>
+  (for <names>): `. Other notices get no cue. Why (owner, 2026-11-22): in a
+  three-hour, two-person group chat fiona twice answered the wrong person,
+  once right after the other had written, and guessed whom an unnamed worker
+  report was for; a small model loses a name given only at the start of a
+  long turn text. DMs and per-member sessions are unchanged.
 - End-of-turn checker (`[checker]`, chats only; owner, 2026-11-10). A reply
   that would end a chat turn, served by a model matching a `models` prefix, is
   first sent to `<base_url>/systemone` (laya's wire shape: `{state,
   questions: {id: {type: "noul", instructions}}}`, answered with
   `answers[id].noul`, the probability of yes). The state is the tool names, the
-  user message as the model saw it (stamp, recalled notes and model note
-  included), this turn's tool calls then results per step (arguments cut at
+  user message as the model saw it (stamp, recalled notes, model note and
+  reply cue included), this turn's tool calls then results per step (arguments cut at
   600 characters, results at 1500, the message and the draft at 3000), and the
   draft: byte for byte the text the replay's `checker.py` built, which the
   heads were fitted on. A first draft is asked up to three questions, those

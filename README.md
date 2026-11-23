@@ -127,6 +127,13 @@ the chat goes quiet (`prefill_after`, 10 s) and the model that last answered
 declares `prefill_only` (eklow does), its server prefills the conversation
 then, so the tagged reply does not wait on it.
 
+With `[gateway] group_sessions_per_user = false` a group shares one
+conversation: each message reaches fiona with its sender's name, and her turn
+ends with a line naming whom to answer (`[Reply to Alice.]`), which the chat
+never sees. A worker started or fed from there works for whoever sent to it
+last: its reports say `finished, for Alice`, and its approvals and questions
+start `Worker <title> (for Alice):`.
+
 fiona runs on `gateway.model` (here maitred's `fiona` route: whatever eklow
 serves) and falls back to `model.default` when it is down. Each message tells
 her which model answered the last one. In a chat: `/new`, `/stop`, `/status`,
