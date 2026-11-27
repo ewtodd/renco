@@ -72,13 +72,7 @@ func (m *model) edited(draft, raw string, runErr, readErr error) tea.Cmd {
 		m.feed.errNote("could not run the editor: " + runErr.Error())
 		raw = ""
 	}
-	var keep []string
-	for _, l := range strings.Split(raw, "\n") {
-		if !strings.HasPrefix(l, "#!") {
-			keep = append(keep, l)
-		}
-	}
-	text := strings.TrimSpace(strings.Join(keep, "\n"))
+	text := strings.TrimSpace(raw)
 	if text == "" {
 		if m.ta.Value() == "" {
 			m.ta.SetValue(draft)

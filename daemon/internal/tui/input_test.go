@@ -259,7 +259,7 @@ func TestTheEditor(t *testing.T) {
 	d := newDaemon(t, fake)
 	dir := t.TempDir()
 	send1 := filepath.Join(dir, "append.sh")
-	if err := os.WriteFile(send1, []byte("#!/bin/sh\nprintf 'from the editor\\n' >> \"$1\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(send1, []byte("#!/bin/sh\nprintf 'from the editor\\n#! keep this\\n' >> \"$1\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	empty := filepath.Join(dir, "empty.sh")
@@ -273,7 +273,7 @@ func TestTheEditor(t *testing.T) {
 	a.Type("draft one")
 	a.Press("ctrl+g")
 	waitScreen(t, a, "▎  draft one", "from the editor", "got it")
-	if m := lastMessage(fake, 0); !strings.Contains(m, `draft one\nfrom the editor`) || strings.Contains(m, "#!") {
+	if m := lastMessage(fake, 0); !strings.Contains(m, `draft one\nfrom the editor\n#! keep this`) {
 		t.Fatalf("what the editor sent: %s", m)
 	}
 	idle(t, a)
