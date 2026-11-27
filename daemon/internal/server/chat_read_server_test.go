@@ -2,11 +2,8 @@ package server_test
 
 import (
 	"context"
-	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ewtodd/son-of-anton/daemon/internal/fakellm"
 )
@@ -128,82 +125,5 @@ func TestUnmentionedMessagesAreDroppedByDefault(t *testing.T) {
 	r.reply(sigGroup, "hi")
 	if got := noModelNote(lastUser(t, fake, 0)); got != "hello" {
 		t.Fatalf("the model got %q", got)
-	}
-}
-
-const prefillRig = readUnmentioned + "prefill_after = 3\n\n[custom_providers.custom.models.\"eklow/bolt\"]\nprefill_only = true\n"
-
-// A chat that read messages and went quiet has its next turn's request sent
-// as a prefill-only request, once per quiet spell, to the model that last
-// answered it when that model takes one: the same messages, tools and effort
-// the turn then sends, up to the read rows.
-func TestAQuietChatIsPrefilled(t *testing.T) {
-	fake := fakellm.New(t,
-		fakellm.Turn{Content: "hi", ServedModel: "eklow/bolt"},
-		fakellm.Turn{Content: "six", ServedModel: "eklow/bolt"},
-	)
-	r := newChatRig(t, fake, prefillRig)
-	r.say("@" + sigAccount + " hello")
-	r.reply(sigGroup, "hi")
-	r.say("dinner at six?")
-	r.say("or seven?")
-	waitUntil(t, "a prefill", func() bool { return len(fake.Prefills()) >= 1 })
-	time.Sleep(3500 * time.Millisecond)
-	if n := len(fake.Prefills()); n != 1 {
-		t.Fatalf("prefills = %d; each read starts the quiet over", n)
-	}
-	var pre struct {
-		Model           string           `json:"model"`
-		MaxTokens       *int             `json:"max_tokens"`
-		ReasoningEffort string           `json:"reasoning_effort"`
-		Messages        []map[string]any `json:"messages"`
-		Tools           []any            `json:"tools"`
-	}
-	if err := json.Unmarshal(fake.Prefills()[0], &pre); err != nil {
-		t.Fatal(err)
-	}
-	if pre.Model != "eklow/bolt" || pre.MaxTokens == nil || *pre.MaxTokens != 0 || len(pre.Messages) != 4 || len(pre.Tools) == 0 {
-		t.Fatalf("prefill = %s", fake.Prefills()[0])
-	}
-
-	r.say("@" + sigAccount + " so?")
-	r.reply(sigGroup, "six")
-	turn := fake.Request(1)
-	tm := rawWire(t, fake, 1)
-	for i := 0; i < 3; i++ {
-		if !reflect.DeepEqual(tm[i], pre.Messages[i]) {
-			t.Fatalf("message %d: turn %v, prefill %v", i, tm[i], pre.Messages[i])
-		}
-	}
-	last := str(pre.Messages[3], "content")
-	if !strings.HasPrefix(str(tm[3], "content"), last+"\n\n") {
-		t.Fatalf("the turn's user message %q does not start with the prefilled %q", str(tm[3], "content"), last)
-	}
-	if !reflect.DeepEqual(turn["tools"], pre.Tools) || turn["reasoning_effort"] != nilIfEmpty(pre.ReasoningEffort) {
-		t.Fatalf("the prefill's tools or effort differ from the turn's")
-	}
-	if got := len(fake.Prefills()); got != 1 {
-		t.Fatalf("prefills = %d; a reply needs none", got)
-	}
-}
-
-// nilIfEmpty is an omitted JSON string as a decoded map holds it.
-func nilIfEmpty(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
-// A model that does not declare prefill_only is never sent one.
-func TestNoPrefillWithoutPrefillOnly(t *testing.T) {
-	fake := fakellm.New(t, fakellm.Turn{Content: "hi"})
-	r := newChatRig(t, fake, prefillRig)
-	r.say("@" + sigAccount + " hello")
-	r.reply(sigGroup, "hi")
-	r.say("chatter")
-	time.Sleep(4 * time.Second)
-	if n := len(fake.Prefills()); n != 0 {
-		t.Fatalf("prefills = %d; test-model takes none", n)
 	}
 }

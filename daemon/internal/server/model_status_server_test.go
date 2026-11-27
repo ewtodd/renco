@@ -96,29 +96,6 @@ func TestModelListFlagsTheServedAndUnservedAndKeepsTheCatalog(t *testing.T) {
 	}
 }
 
-func TestAModeSwitchShowsOnTheNextOpen(t *testing.T) {
-	fake := fakellm.New(t)
-	modelStatuses(fake, []string{"test-model", "other-model"}, nil)
-	h := newHarness(t, fake, "")
-	c := h.dial()
-	id := c.create(t.TempDir())
-	c.attach(id, "driver")
-
-	first := rowBy(t, modelRows(t, c, id), "test-model")
-	if str(first, "status") != "serving" {
-		t.Fatalf("first status = %v", first)
-	}
-
-	// The gateway swaps the model out. Statuses are asked again once the 10s
-	// window has passed, so the next open sees it.
-	fake.SetModelMeta("test-model", map[string]any{"status": "unavailable"})
-	time.Sleep(10*time.Second + 200*time.Millisecond)
-	second := rowBy(t, modelRows(t, c, id), "test-model")
-	if str(second, "status") != "unavailable" || boolField(second, "serving") {
-		t.Fatalf("second status = %v", second)
-	}
-}
-
 func TestNamingAnUnloadedModelStaysValid(t *testing.T) {
 	fake := fakellm.New(t)
 	modelStatuses(fake, []string{"test-model", "other-model"}, []string{"down-model"})

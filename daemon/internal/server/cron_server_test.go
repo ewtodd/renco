@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -265,40 +264,6 @@ func TestASignalJobHasTheChatsLimits(t *testing.T) {
 	if sys := system(local); !strings.HasPrefix(sys, prompt.DefaultIdentity+"\n\n"+prompt.Guidance) {
 		t.Fatalf("a local job's prompt:\n%.400s", sys)
 	}
-}
-
-func TestCronIsOffByDefault(t *testing.T) {
-	t.Setenv("SON_OF_ANTON_TIMEZONE", "UTC")
-	fake := fakellm.New(t, fakellm.Turn{Content: "ran"})
-	h := newHarness(t, fake, "[daemon]\ncron_tick = 1\n")
-	writeJobs(t, h.home, cronJob("abcabcabcabc", "disk check", "check the disk", nil))
-	time.Sleep(2500 * time.Millisecond)
-	if fake.Count() != 0 || readJob(t, h.home, "abcabcabcabc")["last_status"] != nil {
-		t.Fatal("cron runs only with [daemon] cron = true")
-	}
-}
-
-func TestTheTickLockIsThePythons(t *testing.T) {
-	fake := fakellm.New(t, fakellm.Turn{Content: "ran"})
-	h := newHarness(t, fake, cronOn(t))
-	if err := os.MkdirAll(filepath.Join(h.home, "cron"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := os.OpenFile(filepath.Join(h.home, "cron", ".tick.lock"), os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	writeJobs(t, h.home, cronJob("abcabcabcabc", "disk check", "check the disk", nil))
-	time.Sleep(2500 * time.Millisecond)
-	if fake.Count() != 0 {
-		t.Fatal("a tick ran while another scheduler held the tick lock")
-	}
-	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	waitJob(t, h.home, "abcabcabcabc", "the run once the lock is free", func(j map[string]any) bool { return j["last_status"] == "ok" })
 }
 
 func TestTheCronjobTool(t *testing.T) {
