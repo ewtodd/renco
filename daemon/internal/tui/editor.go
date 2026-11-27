@@ -9,9 +9,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-const editorHeader = "#! Write the message under this header. Any line that begins with '#!' is dropped.\n" +
-	"#! Saving and closing the editor sends it. An empty file sends nothing.\n\n"
-
 // editor is ctrl+g: the draft goes through $VISUAL, else $EDITOR, else nano,
 // with the program suspended and the prompt empty; what the file holds is
 // sent when the editor ends.
@@ -22,7 +19,7 @@ func (m *model) editor() tea.Cmd {
 	m.resetPrompt()
 	f, err := os.CreateTemp("", "son_of_anton_prompt_*.md")
 	if err == nil {
-		_, err = f.WriteString(editorHeader + draft + "\n")
+		_, err = f.WriteString(draft + "\n")
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
