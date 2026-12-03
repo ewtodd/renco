@@ -27,6 +27,10 @@
         shellHook = ''
           export SON_OF_ANTON_PYTHON=${pkgs.python3}/bin/python3
           export SON_OF_ANTON_TYPST=${reportTypst}/bin/typst
+          # Keep Go's module cache and installed binaries out of plain `ls $HOME`.
+          # GOCACHE already defaults to the hidden ~/.cache/go-build.
+          export GOPATH="$HOME/.go"
+          export GOMODCACHE="$GOPATH/pkg/mod"
           echo "Son of Anton dev shell. Go: cd daemon && go test ./..."
         '';
       };
